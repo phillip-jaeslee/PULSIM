@@ -14,6 +14,8 @@ Gamma, as ShapePulseSegment does -- Pulse/Backend still take a raw Gamma,
 that part is unchanged).
 """
 
+import math
+
 GYRO_RATIOS = {
     'H':   42.577478518,
     'D':    6.536,
@@ -45,21 +47,30 @@ class SpinSystem:
     """
     Static description of a set of coupled spins.
 
-    nuclei    : list of nucleus labels, one per spin (e.g. ['H', '13C']).
-                Resolved to gyromagnetic ratios via gyro_ratio(), which
-                also doubles as each spin's RF-channel identity -- spins
-                sharing a nucleus get irradiated together by a pulse
-                calibrated for that nucleus's gamma.
-    offsets   : list of offset frequencies (rad/ms), one per spin.
-                PULSIM's time base is ms, os an offset of f kHz is supplied
-                as 2*pif -- see tests/test_louville.py.
-    couplings : dict mapping (i, j) spin-index pairs -> J coupling (Hz).
-                Converted internally from Hz to PULSIM's ms time base by
-                Delay/ShapePulseSegment.
+    nuclei      : list of nucleus labels, one per spin (e.g. ['H', '13C']).
+                  Resolved to gyromagnetic ratios via gyro_ratio(), which
+                  also doubles as each spin's RF-channel identity -- spins
+                  sharing a nucleus get irradiated together by a pulse
+                  calibrated for that nucleus's gamma.
+    offsets     : list of offset angular frequencies (rad/ms), one per spin.
+                  PULSIM's time base is ms, so an offset of f kHz is
+                  2*pi*f rad/ms.
+    offsets_khz : the same offsets as cyclic frequencies (kHz), the unit the
+                  Bloch engine uses (Pulse.apply's df). Converted here, once,
+                  to rad/ms; self.offsets always holds rad/ms. Give either
+                  offsets or offsets_khz, not both.
+    couplings   : dict mapping (i, j) spin-index pairs -> J coupling (Hz).
+                  Converted from Hz to kHz in _static_hamiltonian
+                  (liouville.py).
     """
 
-    def __init__(self, nuclei, offsets, couplings=None):
+    def __init__(self, nuclei, offsets=None, couplings=None, *, offsets_khz=None):
         nuclei = list(nuclei)
+        if (offsets is None) == (offsets_khz is None):
+            raise ValueError("give the offsets either as offsets= (rad/ms) or as "
+                             "offsets_khz= (kHz), not both and not neither")
+        if offsets_khz is not None:
+            offsets = [2 * math.pi * f for f in offsets_khz]    # kHz -> rad/ms
         offsets = list(offsets)
         if len(nuclei) != len(offsets):
             raise ValueError(
@@ -73,7 +84,27 @@ class SpinSystem:
         self.offsets = offsets
         self.couplings = dict(couplings) if couplings else {}
         self.n_spins = len(nuclei)
+        self._check_couplings()
 
+    def _check_couplings(self):
+        """Each pair once, between two different spins that exist.
+
+        A pair given as both (i, j) and (j, i) would otherwise be added twice
+        in _static_hamiltonian (liouville.py) and evolve at twice its coupling.
+        """
+        seen = set()
+        for pair in self.couplings:
+            i, j = pair
+            if not (0 <= i < self.n_spins and 0 <= j < self.n_spins):
+                raise ValueError(f"coupling {pair}: spin index out of range "
+                                 f"for a {self.n_spins}-spin system")
+            if i == j:
+                raise ValueError(f"coupling {pair}: a spin cannot couple to itself")
+            if frozenset(pair) in seen:
+                raise ValueError(f"coupling {pair}: this pair is already given "
+                                 f"in the other order")
+            seen.add(frozenset(pair))
+    
     def channel(self, key, tol=1e-6):
         """
         Indices of every spin matching `key` -- pass a nucleus label

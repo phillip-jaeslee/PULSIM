@@ -1200,7 +1200,7 @@ offsets and scalar couplings, described below the table.
 | Quantity | Unit | Where it enters |
 |---|---:|---|
 | Time: delays, pulse durations, sample interval, $T_1$, $T_2$, `max_step` | ms | `Delay`, `IdealPulse`, `RFShape.dt`, `Relaxation` |
-| Resonance offset | rad ms$^{-1}$ | `SpinSystem(offsets=...)` |
+| Resonance offset | rad ms$^{-1}$, or kHz | `SpinSystem(offsets=...)`, or `SpinSystem(offsets_khz=...)` |
 | Scalar coupling | Hz | `SpinSystem(couplings=...)` |
 | Reduced gyromagnetic ratio, signed | kHz mT$^{-1}$ | `GYRO_RATIOS`, `gyro_ratio()`; `Pulse.Gamma` for shaped pulses |
 | Shaped-pulse RF field (complex) | mT | `Pulse.calibrated_rf()` |
@@ -1208,16 +1208,18 @@ offsets and scalar couplings, described below the table.
 | Flip angle and RF phase | rad | `IdealPulse(flip, phase)`, `Pulse.axis` |
 | Equilibrium magnetization per spin | dimensionless | `Relaxation(M0=...)` |
 
-**Offsets differ from the Bloch engine.** The Bloch engine takes a resonance
-offset as a cyclic frequency in kHz (Section 1.5) and forms the angular
-frequency itself. The density-matrix engine takes it as an angular frequency
-in rad ms$^{-1}$ and uses the value unchanged. An offset of $\Delta f$ kHz must
-therefore be entered as $2\pi\,\Delta f$ rad ms$^{-1}$; an offset of 1 kHz,
-for example, is entered as `2*np.pi*1.0`.
-A value entered in kHz is not detected: the simulation runs with an offset
-smaller by a factor of $2\pi$. This departs from the rule of Section 1.9 that
-the propagator receives $\Delta f$ explicitly in kHz. Whether to change the
-interface is an open decision (Section 10.12).
+**Offsets.** The Bloch engine takes a resonance offset as a cyclic frequency
+in kHz (Section 1.5) and forms the angular frequency itself. `SpinSystem`
+accepts either form: `offsets_khz=` in kHz, the unit of the Bloch engine, or
+`offsets=` as an angular frequency in rad ms$^{-1}$, the interface of PULSIM
+1.0.0. An offset of $\Delta f$ kHz is $2\pi\,\Delta f$ rad ms$^{-1}$;
+`offsets_khz` is converted once, in `SpinSystem.__init__`, so
+`SpinSystem.offsets` and the Hamiltonian (Section 10.4) always hold
+rad ms$^{-1}$. Exactly one of the two must be given. `offsets_khz=` follows
+the rule of Section 1.9 that offsets are given in kHz and is the one to use in
+new code; `offsets=` is kept so that existing scripts keep working. A value in
+kHz passed to `offsets=` is still not detected: the simulation then runs with
+an offset smaller by a factor of $2\pi$.
 
 **Couplings are converted once.** Scalar couplings are given in Hz, the unit
 in which they are normally reported, and divided by 1000 inside
@@ -1276,7 +1278,7 @@ $$
 
 where the two forms agree because every operator `SpinOperators` can name, a
 Cartesian component or a product of them, is Hermitian ($A^{\dagger}=A$); the
-code uses the second. With this normalization, for a single uncoupled spin
+code uses the first. With this normalization, for a single uncoupled spin
 starting from $I_z$, the expectation values of $I_x$, $I_y$ and $I_z$ are the 
 Bloch magnetization components $M_x$, $M_y$, $M_z$ with $M_0=1$. 
 The transverse magnitude of one spin, named
@@ -1300,9 +1302,10 @@ where $\Omega_i$ is the offset of spin $i$ in rad ms$^{-1}$ (Section 10.2) and
 $J_{ij}$ is the coupling in kHz, the value given in Hz divided by 1000. The
 coupling term is written as the code builds it, $\pi J_{ij}$ times the
 two-spin product operator of Section 10.3. The second sum runs over the pairs
-listed in `SpinSystem(couplings=...)` exactly as given: a pair entered twice,
-as both $(i,j)$ and $(j,i)$, is counted twice and evolves at twice its
-coupling.
+listed in `SpinSystem(couplings=...)`, each given once in either order.
+`SpinSystem` refuses a pair given in both orders, which would otherwise be
+added twice and evolve at twice its coupling, a spin coupled to itself, and a
+spin index outside the system.
 
 **Signs.** With the propagator of Section 10.7, a positive offset turns $I_x$
 towards $I_y$,
@@ -1506,8 +1509,9 @@ spin.
 $^{1}$H and a $^{13}$C therefore relax towards the same equilibrium unless
 `M0` is given per spin; to model the thermal polarization of each nucleus,
 `M0` must be set explicitly, for example in proportion to each spin's
-$\bar\gamma$. Whether the default should change is an open decision (Section
-10.12).
+$\bar\gamma$. The default is kept on purpose: with every spin normalized to
+$\langle I_z\rangle=1$ at equilibrium, results for different nuclei read on
+the same scale (Section 10.12).
 
 **Splitting with coherent evolution.** Relaxation and coherent evolution are
 combined by Strang splitting. Each pair $(H_k,\Delta t_k)$ is divided into
@@ -1536,9 +1540,12 @@ The density-matrix engine shall obey the following rules:
 - Segments only describe their evolution as pairs $(H_k,\Delta t_k)$ with
   $H_k$ constant over $\Delta t_k$; propagators are formed and applied only
   in `LiouvilleSequence.propagate`.
-- Offsets are angular frequencies in rad ms$^{-1}$; couplings are converted
-  from Hz to kHz once, in `_static_hamiltonian`; gyromagnetic ratios come
-  signed from `gyro_ratio()`.
+- Offsets are held as angular frequencies in rad ms$^{-1}$, given either so
+  (`offsets=`) or in kHz (`offsets_khz=`, converted once in `SpinSystem`);
+  couplings are converted from Hz to kHz once, in `_static_hamiltonian`;
+  gyromagnetic ratios come signed from `gyro_ratio()`.
+- Each coupling pair is given once, between two different spins of the
+  system; `SpinSystem` raises otherwise.
 - A $k$-spin product operator carries the factor $2^{k-1}$; a name without it
   is computed with it and warns, and a name with a different coefficient
   raises.
@@ -1585,13 +1592,18 @@ Section 10 is satisfied only if all of the following hold.
    long coupled delay needs subdivision, even with $T_1=T_2$; times may be
    given per spin; invalid times and `max_step` raise
    (`tests/test_liouville_relaxation.py`).
+8. `SpinSystem(offsets_khz=...)` equals `offsets=` times $2\pi$, reproduces
+   the Bloch engine's `Pulse.apply` at the same offsets in kHz without any
+   conversion by hand, and refuses both or neither of the two arguments
+   (`tests/test_spin_system.py`).
+9. `SpinSystem` refuses a coupling pair given in both orders, a spin coupled
+   to itself and a coupling to a spin outside the system
+   (`tests/test_spin_system.py`).
 
 Not yet covered by a test:
 
-- a value in kHz passed as an offset to `SpinSystem` (the tests that compare
-  with the Bloch engine convert to rad ms$^{-1}$ by hand, so nothing guards
-  against the unit, Section 10.2);
-- a coupling pair entered twice (Section 10.4);
+- a value in kHz passed by mistake to `offsets=` instead of `offsets_khz=`
+  (it cannot be told apart from a value in rad ms$^{-1}$, Section 10.2);
 - the sense of rotation for a nucleus with negative $\bar\gamma$ (Section
   10.5; checked by hand on 2026-12-03).
 
@@ -1612,16 +1624,22 @@ Not yet covered by a test:
 
 **Open decisions**, to be settled after Section 10 is reviewed:
 
-1. Offsets are entered in rad ms$^{-1}$, unlike the Bloch engine and the rule
-   of Section 1.9 (Section 10.2).
-2. $M_0$ defaults to 1 for every nucleus (Section 10.9).
-3. A coupling pair entered twice is counted twice without warning
-   (Section 10.4).
+1. RESOLVED (2026-12-03). Offsets may be given in kHz with `offsets_khz=`,
+   as in the Bloch engine; `offsets=` in rad ms$^{-1}$ is kept for
+   compatibility with PULSIM 1.0.0 (Section 10.2). Whether the notebooks'
+   spin-system widgets switch to kHz is still open.
+2. RESOLVED (2026-12-03). $M_0$ keeps its default of 1 for every nucleus, so
+   every spin is normalized to $\langle I_z\rangle=1$; the thermal ratio is
+   modelled by giving `M0` per spin (Section 10.9).
+3. RESOLVED (2026-12-03). `SpinSystem` refuses a coupling pair given in both
+   orders, a self-coupling and an out-of-range index (Section 10.4).
 4. A calibrated pulse nutates in the same sense for both signs of
    $\bar\gamma$ (Section 10.5; to be settled in Section 4).
-5. `SpinOperators.expectation` uses $\operatorname{Tr}(\sigma A)/\operatorname{Tr}(AA)$,
-   which is correct only for Hermitian $A$; non-Hermitian operators such as
-   $I^{\pm}$ would need $A^{\dagger}$ (Section 10.3).
+5. RESOLVED (2026-12-03). `SpinOperators.expectation` uses the general form
+   $\operatorname{Tr}(A^{\dagger}\sigma)/\operatorname{Tr}(A^{\dagger}A)$, so
+   it stays correct if non-Hermitian operators such as $I^{\pm}$ are added;
+   for every operator it can name today the result is unchanged
+   (Section 10.3).
 
 ## References for Section 10
 

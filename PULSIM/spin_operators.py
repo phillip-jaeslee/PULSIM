@@ -123,15 +123,18 @@ class SpinOperators:
     _MAGNITUDE = re.compile(r"\|([A-Za-z]+'?)xy\|")
 
     def expectation(self, sigma, name):
-        """<A> = Tr(sigma A) / Tr (A A). A name like '|Ixy|' gives the transverse
-        magnitude of that spin, sqrt(<Ix>^2 + <Iy>^2)"""
+        """<A> = Tr(A^dagger sigma) / Tr(A^dagger A), the projection of sigma
+        onto A. For the Hermitian operators this class builds (A^dagger = A)
+        it equals Tr(sigma A) / Tr(A A). A name like '|Ixy|' gives the
+        transverse magnitude of that spin, sqrt(<Ix>^2 + <Iy>^2)"""
         m = self._MAGNITUDE.fullmatch(name.replace(" ", ""))
         if m:
             label = m.group(1)
             return float(np.hypot(self.expectation(sigma, label + "x"),
                                   self.expectation(sigma, label + "y")))
         A = self[name]
-        return np.trace(sigma @ A).real / np.trace(A @ A).real
+        Ad = A.conj().T
+        return np.trace(Ad @ sigma).real / np.trace(Ad @ A).real
 
     def readout(self, sigma, names):
         return {name: self.expectation(sigma, name) for name in names}
