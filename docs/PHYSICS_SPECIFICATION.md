@@ -1,6 +1,6 @@
 # PULSIM Physics and Numerical Conventions
 
-**Document status:** Sections 1, 3, 6, 8 and 9 are implemented in PULSIM 1.0.0; the remaining roadmap items are not yet drafted.  
+**Document status:** Sections 1, 3, 6, 8, 9 and 10 describe the implemented code; the remaining roadmap items are not yet drafted. 
 **Purpose:** Physics specification for PULSIM: the equations, units, signs and validation requirements the code implements, and the reference for the methods and validation sections of publications.
 
 This document defines the physical model independently of any particular software backend. Implementations must conform to the equations, units, signs, and validation requirements stated here. Where the code and this document disagree, the disagreement is a bug to be resolved in one or the other, never a silent override.
@@ -16,7 +16,7 @@ This document defines the physical model independently of any particular softwar
 7. Mapping of the physics to the code. *(Not yet drafted.)*
 8. **Gradients, spatial ensembles, and spoiling** — Section 8.
 9. **Vendor shape files and declared intent** — Section 9 (Bruker). *(Varian/Agilent `.RF` files not yet drafted.)*
-10. Density-matrix engine: coupled spins, weak scalar coupling, simultaneous pulses on several channels, and phenomenological relaxation of product operators. *(Not yet drafted.)*
+10. **Density-matrix engine: coupled spins, weak scalar coupling, simultaneous pulses on several channels, and phenomenological relaxation of product operators** — Section 10.
 11. Bloch–Siegert shift. *(Not yet drafted.)*
 
 ---
@@ -272,6 +272,17 @@ Each choice below is recorded together with where the code follows it.
 4. RESOLVED (2026-12-03). Radians internally: `Pulse(flip=...)` and
    `IdealPulse(flip, phase)` take radians. Degrees appear only at the display
    boundary (`RFShape.phase_profile`) and in error messages.
+5. RESOLVED (2026-12-03). The nutation frequency is positive for every
+   nucleus, following Levitt's *Spin Dynamics* (reference 4): a pulse of a
+   given phase turns the magnetization the same way whatever the sign of
+   $\bar\gamma$, and the sign of $\bar\gamma$ is absorbed into the
+   rotating-frame reference phase ($\pi$ for $\bar\gamma>0$, $0$ for
+   $\bar\gamma<0$). `Pulse` calibrates a positive peak nutation frequency
+   `nu1_max` and sets `b1_max = nu1_max / Gamma`, so for a nucleus with
+   negative $\bar\gamma$ the RF field in mT is negative and
+   $2\pi\bar\gamma B_1$ is positive. Ideal and raw pulses carry no
+   $\bar\gamma$. Checked by `tests/test_negative_gamma.py`; Section 4 will
+   develop this.
 
 ### 1.11 Convention statement for comparison with other software
 
@@ -317,6 +328,7 @@ two apart.
 1. F. Bloch, “Nuclear Induction,” *Physical Review* **70**, 460–474 (1946). DOI: [10.1103/PhysRev.70.460](https://doi.org/10.1103/PhysRev.70.460).
 2. R. K. Harris et al., “NMR nomenclature. Nuclear spin properties and conventions for chemical shifts,” *Pure and Applied Chemistry* **73**, 1795–1818 (2001). DOI: [10.1351/pac200173111795](https://doi.org/10.1351/pac200173111795).
 3. NIST, “2022 CODATA Recommended Values of the Fundamental Physical Constants,” [complete constants listing](https://physics.nist.gov/cuu/pdf/all.pdf).
+4. M. H. Levitt, *Spin Dynamics: Basics of Nuclear Magnetic Resonance*, 2nd ed. (Wiley, Chichester, 2008), Sections 10.6–10.8.
 
 ---
 
@@ -1154,7 +1166,7 @@ parameters.
 
 ## 10. Density-matrix engine
 
-**Status:** Draft started 2026-12-03. Describes the engine implemented in
+**Status:** Draft completed 2026-12-03. Describes the engine implemented in
 `PULSIM/liouville.py`, `PULSIM/spin_operators.py`, `PULSIM/spin_system.py`
 and `PULSIM/relaxation.py`.
 
@@ -1377,12 +1389,11 @@ $$
 I_z\;\xrightarrow{\;(\pi/2)_x\;}\;-I_y,\qquad I_z\;\xrightarrow{\;(\pi/2)_y\;}\;+I_x.
 $$
 
-The same holds for a nucleus with negative $\bar\gamma$. For a shaped pulse
-the calibration divides by $\bar\gamma$ (`Pulse.b1_max` is
-`nu1_max / Gamma`), so $B_1$ comes out negative and $2\pi\bar\gamma B_1$ stays
-positive; ideal and raw pulses carry no $\bar\gamma$ at all. Whether a
-calibrated pulse should nutate in the same sense for both signs of
-$\bar\gamma$ is a question for Section 4.
+The same holds for a nucleus with negative $\bar\gamma$, by the convention of
+Section 1.10, item 5. For a shaped pulse the calibration divides by
+$\bar\gamma$ (`Pulse.b1_max` is `nu1_max / Gamma`), so $B_1$ comes out
+negative and $2\pi\bar\gamma B_1$ stays positive; ideal and raw pulses carry
+no $\bar\gamma$ at all.
 
 ### 10.6 Channels
 
@@ -1599,13 +1610,16 @@ Section 10 is satisfied only if all of the following hold.
 9. `SpinSystem` refuses a coupling pair given in both orders, a spin coupled
    to itself and a coupling to a spin outside the system
    (`tests/test_spin_system.py`).
+10. For $^{1}$H, $^{13}$C and $^{15}$N, a calibrated pulse has a positive
+    nutation rate, and a $90^\circ$ pulse of phase $x$ or $y$ turns $I_z$ as
+    in Section 1.8 in the Bloch engine, through `ShapePulseSegment` and
+    through `IdealPulse` (`tests/test_negative_gamma.py`).
 
 Not yet covered by a test:
 
 - a value in kHz passed by mistake to `offsets=` instead of `offsets_khz=`
   (it cannot be told apart from a value in rad ms$^{-1}$, Section 10.2);
-- the sense of rotation for a nucleus with negative $\bar\gamma$ (Section
-  10.5; checked by hand on 2026-12-03).
+
 
 ### 10.12 Known limitations
 
@@ -1633,8 +1647,9 @@ Not yet covered by a test:
    modelled by giving `M0` per spin (Section 10.9).
 3. RESOLVED (2026-12-03). `SpinSystem` refuses a coupling pair given in both
    orders, a self-coupling and an out-of-range index (Section 10.4).
-4. A calibrated pulse nutates in the same sense for both signs of
-   $\bar\gamma$ (Section 10.5; to be settled in Section 4).
+4. RESOLVED (2026-12-03). A calibrated pulse nutates in the same sense for
+   both signs of $\bar\gamma$, following Levitt's convention (Section 1.10,
+   item 5).
 5. RESOLVED (2026-12-03). `SpinOperators.expectation` uses the general form
    $\operatorname{Tr}(A^{\dagger}\sigma)/\operatorname{Tr}(A^{\dagger}A)$, so
    it stays correct if non-Hermitian operators such as $I^{\pm}$ are added;
