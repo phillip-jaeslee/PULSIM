@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="PULSIM",
-    version="1.0.0",
+    version="1.1.0",
     description="Shaped RF pulses and NMR pulse sequences simulated with the "
                 "Bloch equations and the density matrix",
     long_description=open("README.md", encoding="utf-8").read(),

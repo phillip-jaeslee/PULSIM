@@ -14,13 +14,16 @@ authors:
   - family-names: Lee
     given-names: Jung Ho
     affiliation: "Seoul National University"
-doi: 10.5281/zenodo.24551761
+doi: 10.5281/zenodo.24551760
 identifiers:
   - type: doi
     value: 10.5281/zenodo.24551760
     description: "All versions of PULSIM (concept DOI)"
-version: 1.0.0
-date-released: 2026-11-26
+  - type: doi
+    value: 10.5281/zenodo.24551761
+    description: "PULSIM 1.0.0"
+version: 1.1.0
+date-released: 2026-12-03
 license: MIT
 repository-code: "https://github.com/phillip-jaeslee/PULSIM"
 keywords:

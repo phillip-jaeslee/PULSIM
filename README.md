@@ -269,6 +269,22 @@ See [`docs/PHYSICS_SPECIFICATION.md`](https://github.com/phillip-jaeslee/PULSIM/
 
 ## Release History
 
+* 1.1.0
+    * `SpinSystem(offsets_khz=...)`: density-matrix offsets in kHz, the unit
+      of the Bloch engine; `offsets=` in rad/ms is unchanged
+    * `SpinSystem` refuses a coupling pair given in both orders, a
+      self-coupling and an out-of-range spin index
+    * `SpinOperators.expectation` uses the general form
+      Tr(A†σ)/Tr(A†A); results are unchanged for every operator it builds
+    * Notebooks: the spin-system widgets of `PULSIM_colab` and
+      `PULSIM_extension` now take offsets in kHz (previously rad/ms)
+    * Documentation site, https://phillip-jaeslee.github.io/PULSIM/, with the
+      physics specification (new Section 10, density-matrix engine) and an
+      API reference
+    * Sense of rotation for nuclei with negative γ fixed as a convention
+      (Levitt, *Spin Dynamics*) and tested; new tests
+      `tests/test_spin_system.py`, `tests/test_negative_gamma.py`
+
 * 1.0.0
     * First public release, the version described in the accompanying
       manuscript for *J. Chem. Educ.*: the Colab notebooks `PULSIM_colab` and
