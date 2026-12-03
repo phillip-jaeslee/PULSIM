@@ -13,7 +13,7 @@ Try it in the browser, no installation:
 
 ## Colab notebook
 
-[`PULSIM_colab.ipynb`](PULSIM_colab.ipynb) is two interactive simulators. Open it
+[`PULSIM_colab.ipynb`](https://github.com/phillip-jaeslee/PULSIM/blob/main/PULSIM_colab.ipynb) is two interactive simulators. Open it
 with its badge above, choose `Runtime` → `Run all`, pick a figure and press **Run**.
 Every run first draws the pulse sequence it simulates, then the result.
 
@@ -57,7 +57,7 @@ Common to both:
 
 ## Extension notebook
 
-[`PULSIM_extension.ipynb`](PULSIM_extension.ipynb) runs on its own, with the same
+[`PULSIM_extension.ipynb`](https://github.com/phillip-jaeslee/PULSIM/blob/main/PULSIM_extension.ipynb) runs on its own, with the same
 layout: a preset, a row table, and **Run**. Its inputs are those of a real
 experiment: B0 (¹H MHz), chemical shifts in ppm, and a frequency for each pulse.
 
@@ -168,7 +168,7 @@ seq = PULSIM.LiouvilleSequence(segments, spin_system,
   attached to operators, not derived from a mechanism.
 
 Equations, sign conventions and the full list of validation requirements are in
-[`docs/PHYSICS_SPECIFICATION.md`](docs/PHYSICS_SPECIFICATION.md) §3.
+[`docs/PHYSICS_SPECIFICATION.md`](https://github.com/phillip-jaeslee/PULSIM/blob/main/docs/PHYSICS_SPECIFICATION.md) §3.
 
 ## Gradients
 
@@ -206,7 +206,7 @@ zeroes `Mx` and `My` outright and cannot be undone.
   Gradient waveforms that vary *within* a single pulse are not supported.
 * No diffusion, flow, concomitant fields, or gradient nonlinearity.
 
-See [`docs/PHYSICS_SPECIFICATION.md`](docs/PHYSICS_SPECIFICATION.md) §8.
+See [`docs/PHYSICS_SPECIFICATION.md`](https://github.com/phillip-jaeslee/PULSIM/blob/main/docs/PHYSICS_SPECIFICATION.md) §8.
 
 ## Vendor shape files
 
@@ -252,7 +252,7 @@ FileShape(path="wave/Burbop-180.1", duration=0.5).intent   # None  (EXMODE=BOP)
   `header.design`. For those, the file's own `beta` and `mu` agree with
   PULSIM's design relations to one part in 10^15.
 
-See [`docs/PHYSICS_SPECIFICATION.md`](docs/PHYSICS_SPECIFICATION.md) §9.
+See [`docs/PHYSICS_SPECIFICATION.md`](https://github.com/phillip-jaeslee/PULSIM/blob/main/docs/PHYSICS_SPECIFICATION.md) §9.
 
 ## Benchmarks
 

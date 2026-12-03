@@ -10,7 +10,7 @@ functions here take instead exactly what
     PulseSequence.run(M, df, trajectory=True)
  
 now return -- an (n_frames, 3, n_arrows) array, frame-first, so that
-M_traj[k] is a plain (3, n_arrows) magnetization and M_traj[k][:, i] is
+M_traj[k] is a plain (3, n_arrows) magnetization and `M_traj[k][:, i]` is
 the vector belonging to arrow i. Nothing needs transposing on the way in,
 and n_arrows and n_frames are read off the array rather than passed
 alongside it and trusted.

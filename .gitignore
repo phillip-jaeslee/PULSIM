@@ -16,3 +16,4 @@ dist/
 temp_test.py
 ~$*
 *.docx
+site/
