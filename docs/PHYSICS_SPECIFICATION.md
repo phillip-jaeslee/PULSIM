@@ -1640,8 +1640,8 @@ Not yet covered by a test:
 
 1. RESOLVED (2026-12-03). Offsets may be given in kHz with `offsets_khz=`,
    as in the Bloch engine; `offsets=` in rad ms$^{-1}$ is kept for
-   compatibility with PULSIM 1.0.0 (Section 10.2). Whether the notebooks'
-   spin-system widgets switch to kHz is still open.
+   compatibility with PULSIM 1.0.0 (Section 10.2). The spin-system widgets
+   of both notebooks take offsets in kHz.
 2. RESOLVED (2026-12-03). $M_0$ keeps its default of 1 for every nucleus, so
    every spin is normalized to $\langle I_z\rangle=1$; the thermal ratio is
    modelled by giving `M0` per spin (Section 10.9).
