@@ -1,2 +1,4 @@
 zensical==0.0.67
+mkdocstrings==1.0.6
 mkdocstrings-python==2.0.9
+pymdown-extensions==11.0.2

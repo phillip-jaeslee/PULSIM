@@ -1,21 +1,23 @@
 # PULSIM Physics and Numerical Conventions
 
-**Document status:** Draft for review  
-**Purpose:** Authoritative physics specification for the OOP reconstruction of PULSIM and for the methods and validation sections of future publications.
+**Document status:** Sections 1, 3, 6, 8 and 9 are implemented in PULSIM 1.0.0; the remaining roadmap items are not yet drafted.  
+**Purpose:** Physics specification for PULSIM: the equations, units, signs and validation requirements the code implements, and the reference for the methods and validation sections of publications.
 
-This document defines the physical model independently of any particular software backend. Implementations must conform to the equations, units, signs, and validation requirements stated here. Legacy PULSIM behavior is not considered authoritative when it conflicts with this specification.
+This document defines the physical model independently of any particular software backend. Implementations must conform to the equations, units, signs, and validation requirements stated here. Where the code and this document disagree, the disagreement is a bug to be resolved in one or the other, never a silent override.
 
 ## Document roadmap
 
-1. **Notation, units, rotating frame, and sign conventions** — draft completed below.
-2. Exact constant-field propagation without relaxation. *(not yet drafted; the rotation contract it will formalize is stated in Sections 1.6–1.9.)*
-3. Relaxation and exact affine propagation.
-4. RF phase, pulse calibration, offsets, and negative-gyromagnetic-ratio nuclei.
-5. Sampled waveforms, numerical convergence, and validation.
-6. Shaped and adiabatic pulses, imported formats, and model limitations — adiabatic calibration drafted below (Section 6).
-7. Mapping of the physics to the OOP interfaces.
-8. Gradients, spatial ensembles, and spoiling.
-9. Vendor shape files and declared intent.
+1. **Notation, units, rotating frame, and sign conventions** — Section 1.
+2. Exact constant-field propagation without relaxation. *(Not yet drafted; the rotation contract it will formalize is stated in Sections 1.6–1.9.)*
+3. **Relaxation and exact affine propagation** — Section 3.
+4. RF phase, pulse calibration, offsets, and negative-gyromagnetic-ratio nuclei. *(Not yet drafted.)*
+5. Sampled waveforms, numerical convergence, and validation. *(Not yet drafted.)*
+6. **Shaped and adiabatic pulses, imported formats, and model limitations** — adiabatic calibration in Section 6.
+7. Mapping of the physics to the code. *(Not yet drafted.)*
+8. **Gradients, spatial ensembles, and spoiling** — Section 8.
+9. **Vendor shape files and declared intent** — Section 9 (Bruker). *(Varian/Agilent `.RF` files not yet drafted.)*
+10. Density-matrix engine: coupled spins, weak scalar coupling, simultaneous pulses on several channels, and phenomenological relaxation of product operators. *(Not yet drafted.)*
+11. Bloch–Siegert shift. *(Not yet drafted.)*
 
 ---
 
@@ -35,7 +37,7 @@ M_z(t)
 \end{pmatrix}
 $$
 
-in a frame rotating about the laboratory $z$ axis. The validated model includes RF fields, resonance offsets, phenomenological $T_1$ and $T_2$ relaxation, and static or piecewise-constant field gradients represented as position-dependent offsets (Section 8). Chemical exchange, diffusion, flow, radiation damping, concomitant (Maxwell) fields, gradient nonlinearity, and quantum-mechanical coupled-spin evolution are outside the model and must be introduced later as separately validated extensions.
+in a frame rotating about the laboratory $z$ axis. The validated model includes RF fields, resonance offsets, phenomenological $T_1$ and $T_2$ relaxation, and static or piecewise-constant field gradients represented as position-dependent offsets (Section 8). Chemical exchange, diffusion, flow, radiation damping, concomitant (Maxwell) fields, and gradient nonlinearity are outside the model and must be introduced later as separately validated extensions. Coupled spins cannot be described by this vector model; they are handled by the separate density-matrix engine (roadmap item 10).
 
 ### 1.2 Canonical internal units
 
@@ -237,7 +239,7 @@ Every backend must reproduce these results within a documented numerical toleran
 
 ### 1.9 Implementation contract derived from Section 1
 
-The future OOP implementation shall obey the following rules:
+The implementation shall obey the following rules:
 
 - The reference backend uses floating-point 64-bit arithmetic.
 - RF waveforms entering the propagator represent physical $B_1$ values in mT, not unspecified normalized amplitudes.
@@ -249,11 +251,13 @@ The future OOP implementation shall obey the following rules:
 - Coordinate-changing pulse operations are constructed by RF phase, not by changing the mathematical meaning of the field components.
 - Display conventions used by an instrument or plotting package are kept separate from the physical convention used by the numerical kernel.
 
-### 1.10 Items to confirm before Section 1 is finalized
+### 1.10 Convention decisions
 
-The following choices should be explicitly approved before implementation begins:
+Each choice below is recorded together with where the code follows it.
 
-1. Retain $B_1=B_x+iB_y$.
+1. RESOLVED (2026-12-03). Retain $B_1=B_x+iB_y$. `Pulse.apply` (`pulse_oo.py`)
+   and the `sim_*` functions (`simulate.py`) pass the real part of the RF
+   envelope as $B_x$ and the imaginary part as $B_y$.
 2. RESOLVED (2026-09-11). Retain $d\mathbf M/dt=\boldsymbol\Omega\times\mathbf M$,
    the sense already implemented by `bloch_rotate` and by the density-matrix
    path, and covered by the product-operator oracle in
@@ -261,9 +265,13 @@ The following choices should be explicitly approved before implementation begins
    $\mathbf M\times\boldsymbol\Omega$, the opposite sense; Sections 1.7, 1.8
    and 1.11 have been corrected to match the implementation. No computed
    result changed.
-3. Retain $\Delta f=f_{\mathrm{spin}}-f_{\mathrm{RF}}$, using signed frequencies.
-4. Use radians internally and permit degrees only at input/output boundaries.
-5. Treat $M_+=M_x+iM_y$ as the canonical complex transverse magnetization.
+3. RESOLVED (2026-12-03). Retain $\Delta f=f_{\mathrm{spin}}-f_{\mathrm{RF}}$,
+   using signed frequencies. Offsets enter as `df` in kHz and become
+   `Bz = df / Gamma` (`bloch_delay`, `Pulse.apply`), so a positive `df` gives a
+   positive $z$ rotation rate for either sign of $\bar\gamma$ (Section 1.5).
+4. RESOLVED (2026-12-03). Radians internally: `Pulse(flip=...)` and
+   `IdealPulse(flip, phase)` take radians. Degrees appear only at the display
+   boundary (`RFShape.phase_profile`) and in error messages.
 
 ### 1.11 Convention statement for comparison with other software
 
@@ -1143,3 +1151,481 @@ $Q$ is not in the string either, so it must be supplied in any case. Parsing
 it would still be useful to *record* a file's design — sweep width, length,
 smoothing — for display and for checking a waveform against its stated
 parameters.
+
+## 10. Density-matrix engine
+
+**Status:** Draft started 2026-12-03. Describes the engine implemented in
+`PULSIM/liouville.py`, `PULSIM/spin_operators.py`, `PULSIM/spin_system.py`
+and `PULSIM/relaxation.py`.
+
+
+### 10.1 Scope
+
+The Bloch engine of Sections 1-3 follows a single uncoupled spin as a
+classical vector. Scalar coupling between spins has no classical-vector
+description, so coupled spins are simulated with a density operator instead.
+The engine models
+
+- $n$ spin-1/2 nuclei, each with its own nucleus label (and therefore its own
+  signed gyromagnetic ratio) and its own resonance offset;
+- scalar coupling in the weak-coupling limit, through its secular $I_zS_z$
+  term only;
+- shaped, ideal (instantaneous) and directly specified RF pulses, on one
+  channel or on several channels at the same time;
+- free evolution between pulses;
+- optional phenomenological $T_1$ and $T_2$ relaxation of each product
+  operator.
+
+Strong coupling (the non-secular flip-flop part of the scalar coupling),
+dipolar coupling, chemical exchange, chemical-shift anisotropy,
+cross-relaxation and the NOE are outside the model.
+
+Despite the module name `liouville.py`, the engine does not work in Liouville
+space. It solves the Liouville-von Neumann equation (Section 10.7) in Hilbert
+space: the density operator is a $2^n\times 2^n$ matrix, and each step applies a unitary propagator to it. There is no
+vectorized density operator and no relaxation superoperator; relaxation
+(Section 10.9) acts on the expansion coefficients of the density operator
+instead.
+
+For a single uncoupled spin the two engines describe the same physics and must
+give the same results (Section 10.11). The density-matrix engine uses the sign
+conventions of Section 1: the sense of rotation (Section 1.10, item 2), the
+complex RF convention (item 1) and the signed offset (item 3).
+
+### 10.2 Units
+
+The engine uses the canonical units of Section 1.2 with two exceptions,
+offsets and scalar couplings, described below the table.
+
+| Quantity | Unit | Where it enters |
+|---|---:|---|
+| Time: delays, pulse durations, sample interval, $T_1$, $T_2$, `max_step` | ms | `Delay`, `IdealPulse`, `RFShape.dt`, `Relaxation` |
+| Resonance offset | rad ms$^{-1}$ | `SpinSystem(offsets=...)` |
+| Scalar coupling | Hz | `SpinSystem(couplings=...)` |
+| Reduced gyromagnetic ratio, signed | kHz mT$^{-1}$ | `GYRO_RATIOS`, `gyro_ratio()`; `Pulse.Gamma` for shaped pulses |
+| Shaped-pulse RF field (complex) | mT | `Pulse.calibrated_rf()` |
+| Directly specified RF (complex) | rad ms$^{-1}$ | `RawShapedPulseSegment(rf=...)` |
+| Flip angle and RF phase | rad | `IdealPulse(flip, phase)`, `Pulse.axis` |
+| Equilibrium magnetization per spin | dimensionless | `Relaxation(M0=...)` |
+
+**Offsets differ from the Bloch engine.** The Bloch engine takes a resonance
+offset as a cyclic frequency in kHz (Section 1.5) and forms the angular
+frequency itself. The density-matrix engine takes it as an angular frequency
+in rad ms$^{-1}$ and uses the value unchanged. An offset of $\Delta f$ kHz must
+therefore be entered as $2\pi\,\Delta f$ rad ms$^{-1}$; an offset of 1 kHz,
+for example, is entered as `2*np.pi*1.0`.
+A value entered in kHz is not detected: the simulation runs with an offset
+smaller by a factor of $2\pi$. This departs from the rule of Section 1.9 that
+the propagator receives $\Delta f$ explicitly in kHz. Whether to change the
+interface is an open decision (Section 10.12).
+
+**Couplings are converted once.** Scalar couplings are given in Hz, the unit
+in which they are normally reported, and divided by 1000 inside
+`_static_hamiltonian` (`liouville.py`). This is the only implicit unit
+conversion in the engine.
+
+The duration of an `IdealPulse` cancels from its propagator (Section 10.5); it
+is kept only to give the pulse a nominal length on a sequence diagram.
+
+### 10.3 Operator basis and the density operator
+
+**Single-spin operators.** Each spin-1/2 is described by the three Cartesian
+operators, one half of the Pauli matrices, and the identity:
+
+$$
+I_x=\frac{1}{2}\begin{pmatrix}0&1\\1&0\end{pmatrix},\qquad
+I_y=\frac{1}{2}\begin{pmatrix}0&-i\\i&0\end{pmatrix},\qquad
+I_z=\frac{1}{2}\begin{pmatrix}1&0\\0&-1\end{pmatrix},\qquad
+E=\begin{pmatrix}1&0\\0&1\end{pmatrix}.
+$$
+
+**Embedding in the n-spin space.** An operator acting on spin $i$ alone is
+the Kronecker product of identities with that operator in position $i$.
+Spin 0 is the leftmost factor:
+
+$$
+A^{(i)}=\underbrace{E\otimes\cdots\otimes E}_{i}\otimes A\otimes\underbrace{E\otimes\cdots\otimes E}_{n-1-i},\qquad i=0,1,\dots,n-1.
+$$
+
+**Product operators.** A product of $k$ single-spin operators on different
+spins carries a leading factor $2^{k-1}$, following Sørensen et al.:
+
+$$
+P=2^{k-1}\,A_1^{(i_1)}A_2^{(i_2)}\cdots A_k^{(i_k)},\qquad\text{e.g. }2I_xS_z,\ 4I_xS_zK_z.
+$$
+
+With this factor every product operator has the same norm, so a density
+operator equal to any one of them reads 1 for that operator (see Observables below).
+Operators are addressed by name: spins are labelled I, S, K, L, M, N in
+order, and `SpinOperators` accepts `'2IxSz'` or `'IxSz'`. A name without its
+coefficient is computed with the coefficient and a warning says so; a name
+with the wrong coefficient raises an error.
+
+**The density operator.** $\sigma$ is the deviation density operator: the
+identity part, which no Hamiltonian or relaxation step in Sections 10.4–10.9
+changes, is left out. The engine does not choose the initial state; the
+caller supplies it, typically a sum of $I_z$ operators or a single product
+operator.
+
+**Observables.** The expectation value of a product operator $A$ is
+normalized by the norm of $A$:
+
+$$
+\langle A\rangle=\frac{\operatorname{Tr}(A^{\dagger}\sigma)}{\operatorname{Tr}(A^{\dagger}A)}=\frac{\operatorname{Tr}(\sigma A)}{\operatorname{Tr}(AA)},
+$$
+
+where the two forms agree because every operator `SpinOperators` can name, a
+Cartesian component or a product of them, is Hermitian ($A^{\dagger}=A$); the
+code uses the second. With this normalization, for a single uncoupled spin
+starting from $I_z$, the expectation values of $I_x$, $I_y$ and $I_z$ are the 
+Bloch magnetization components $M_x$, $M_y$, $M_z$ with $M_0=1$. 
+The transverse magnitude of one spin, named
+`'|Ixy|'`, is
+
+$$
+|I_{xy}|=\sqrt{\langle I_x\rangle^2+\langle I_y\rangle^2}.
+$$
+
+### 10.4 Free-evolution Hamiltonian: offsets and weak scalar coupling
+
+Between pulses, and as the static part of every finite pulse (Section 10.5),
+each spin precesses at its offset and each coupled pair evolves under the
+secular part of the scalar coupling:
+
+$$
+H_{\mathrm{free}}=\sum_{i}\Omega_i\,I_z^{(i)}+\sum_{(i,j)}\pi J_{ij}\,\bigl(2I_z^{(i)}I_z^{(j)}\bigr),
+$$
+
+where $\Omega_i$ is the offset of spin $i$ in rad ms$^{-1}$ (Section 10.2) and
+$J_{ij}$ is the coupling in kHz, the value given in Hz divided by 1000. The
+coupling term is written as the code builds it, $\pi J_{ij}$ times the
+two-spin product operator of Section 10.3. The second sum runs over the pairs
+listed in `SpinSystem(couplings=...)` exactly as given: a pair entered twice,
+as both $(i,j)$ and $(j,i)$, is counted twice and evolves at twice its
+coupling.
+
+**Signs.** With the propagator of Section 10.7, a positive offset turns $I_x$
+towards $I_y$,
+
+$$
+I_x\;\xrightarrow{\;\Omega t\,I_z\;}\;I_x\cos\Omega t+I_y\sin\Omega t,
+$$
+
+the same sense as the Bloch engine for a positive $\Delta f$ (Section 1.8,
+item 3), and in-phase magnetization evolves into antiphase as
+
+$$
+I_x\;\xrightarrow{\;2\pi J t\,I_zS_z\;}\;I_x\cos(\pi J t)+2I_yS_z\sin(\pi J t).
+$$
+
+`Delay(include_offset=False)` drops the offset sum and keeps the coupling,
+for a delay over which the offsets are taken as refocused.
+
+### 10.5 RF Hamiltonians: shaped, ideal, and raw pulses
+
+Every pulse adds an RF term on the spins of one channel $c$ (Section 10.6).
+The three segment types differ in where the RF comes from and in whether
+$H_{\mathrm{free}}$ acts during the pulse.
+
+**Shaped pulses.** `ShapePulseSegment` takes a calibrated `Pulse`, the same
+object the Bloch engine uses, so its RF amplitude follows the same calibration
+(Section 6 for adiabatic pulses; Section 4 once drafted). Over the $k$-th
+sample, of length $\Delta t$ equal to the shape's sample interval, the
+Hamiltonian is constant:
+
+$$
+H_k=H_{\mathrm{free}}+2\pi\bar\gamma\sum_{i\in c}\bigl(B_{x,k}\,I_x^{(i)}+B_{y,k}\,I_y^{(i)}\bigr),\qquad B_{x,k}+iB_{y,k}=B_{1,k}\,e^{i\phi},
+$$
+
+where $B_{1,k}$ is the calibrated complex RF field in mT
+(`Pulse.calibrated_rf()`), $\phi$ is the phase of `Pulse.axis`, and
+$\bar\gamma$ is the pulse's own `Pulse.Gamma`. Offsets and couplings act
+throughout the pulse.
+
+**Ideal pulses.** `IdealPulse` is a rotation with no free evolution during it.
+Its Hamiltonian acts for a nominal duration $\tau$, and $\tau$ cancels from the
+propagator:
+
+$$
+H=\frac{\theta}{\tau}\sum_{i\in c}\bigl(\cos\phi\,I_x^{(i)}+\sin\phi\,I_y^{(i)}\bigr),\qquad
+U=\exp\Bigl[-i\theta\sum_{i\in c}\bigl(\cos\phi\,I_x^{(i)}+\sin\phi\,I_y^{(i)}\bigr)\Bigr],
+$$
+
+where $\theta$ is the flip angle and $\phi$ the phase, both in radians.
+Leaving $H_{\mathrm{free}}$ out is what makes the pulse ideal; including it
+would turn the pulse into a finite hard pulse of length $\tau$.
+
+**Directly specified RF.** `RawShapedPulseSegment` takes the RF already as a
+nutation rate in rad ms$^{-1}$, sample by sample, and applies it without
+calibration:
+
+$$
+H_k=H_{\mathrm{free}}+\sum_{i\in c}\bigl(\omega_{x,k}\,I_x^{(i)}+\omega_{y,k}\,I_y^{(i)}\bigr),
+$$
+
+where $\omega_{x,k}+i\omega_{y,k}$ is the $k$-th entry of `rf`. It is meant
+for RF described by a measured field strength rather than by a target flip
+angle.
+
+**Sense of rotation.** All three give the rotation sense of Section 1.8,
+items 1 and 2:
+
+$$
+I_z\;\xrightarrow{\;(\pi/2)_x\;}\;-I_y,\qquad I_z\;\xrightarrow{\;(\pi/2)_y\;}\;+I_x.
+$$
+
+The same holds for a nucleus with negative $\bar\gamma$. For a shaped pulse
+the calibration divides by $\bar\gamma$ (`Pulse.b1_max` is
+`nu1_max / Gamma`), so $B_1$ comes out negative and $2\pi\bar\gamma B_1$ stays
+positive; ideal and raw pulses carry no $\bar\gamma$ at all. Whether a
+calibrated pulse should nutate in the same sense for both signs of
+$\bar\gamma$ is a question for Section 4.
+
+### 10.6 Channels
+
+A channel is the set of spins that one RF field acts on. Spins are grouped by
+their reduced gyromagnetic ratio: `SpinSystem.channel(key)` returns every spin
+whose $\bar\gamma$ matches `key`, given either as a nucleus label or as a
+value in kHz mT$^{-1}$, to within $10^{-6}$ kHz mT$^{-1}$. A shaped pulse
+finds its channel through its own `Pulse.Gamma`, so it reaches its spins as
+long as that value agrees with `GYRO_RATIOS` to this tolerance. A key that
+matches no spin raises `ValueError`.
+
+Three consequences follow.
+
+- All spins of one nucleus are irradiated together. The engine has no notion
+  of a pulse that reaches one $^{1}$H but not another; selectivity among spins
+  of the same nucleus comes only from their offsets, through a shaped pulse of
+  limited bandwidth.
+- `IdealPulse(channel=None)`, the default, acts on every spin of the system.
+  This is what a non-selective homonuclear pulse needs, but in a
+  heteronuclear system it is almost always a missing argument;
+  `LiouvilleSequence` warns when it finds one.
+- `RawShapedPulseSegment` has no default: its channel must be given.
+
+### 10.7 Propagation
+
+The density operator evolves under the Liouville–von Neumann equation
+
+$$
+\frac{d\sigma}{dt}=-i\,[H(t),\sigma].
+$$
+
+Every segment describes its evolution as a sequence of pairs
+$(H_k,\Delta t_k)$, with $H_k$ constant over $\Delta t_k$; a `Delay` is a
+single pair however long it is. For a constant Hamiltonian the equation is
+solved exactly,
+
+$$
+U_k=\exp(-iH_k\,\Delta t_k),\qquad \sigma\;\leftarrow\;U_k\,\sigma\,U_k^{\dagger},
+$$
+
+and the pairs are applied in order, segment by segment. Without relaxation
+the result is therefore exact for a Hamiltonian that is piecewise constant on
+the segments' sample grid; how well that grid represents a continuous
+waveform is a question of sampling, not of propagation (roadmap item 5).
+$U_k$ is computed with `scipy.linalg.expm`, and $U_k^{\dagger}$ as its
+conjugate transpose. `LiouvilleSequence.propagate` is the only place where
+propagators are formed and applied; the segment classes only describe their
+Hamiltonians.
+
+### 10.8 Simultaneous pulses on several channels
+
+`ShapePulseSegment`s placed one after another run in sequence: a pair of them
+lasts the sum of both durations, and each channel's spins evolve freely while
+the other channel is pulsed. On a spectrometer, pulses on different channels
+can overlap in time. `SimultaneousPulses` places all of their RF terms in one
+Hamiltonian:
+
+$$
+H(t)=H_{\mathrm{free}}+\sum_{p}2\pi\bar\gamma_p\sum_{i\in c_p}\bigl(B_{x,p}(t)\,I_x^{(i)}+B_{y,p}(t)\,I_y^{(i)}\bigr),
+$$
+
+where the sum runs over the pulses $p$, each on its own channel $c_p$, and
+$B_{x,p}(t)+iB_{y,p}(t)$ is the calibrated field of pulse $p$ as in Section
+10.5, zero outside that pulse. Two pulses on the same channel are refused with
+`ValueError`; pulses on one channel run one after the other in separate
+segments.
+
+**Alignment.** The segment lasts as long as its longest pulse, $T$. A shorter
+pulse of length $T_p$ switches on at
+
+$$
+t_p=\begin{cases}0 & \texttt{align="left"},\\ (T-T_p)/2 & \texttt{align="center"}\ \text{(default)},\\ T-T_p & \texttt{align="right"},\end{cases}
+$$
+
+so the pulses start together, are centred on each other (a pair of
+$180^\circ$ pulses), or end together (the last $90^\circ$ pair of an INEPT).
+
+**Time grid.** The intervals over which $H(t)$ is held constant are bounded by
+the union of every pulse's sample boundaries within $[0,T]$, rounded to
+$10^{-12}$ ms. On each interval each pulse contributes the sample it is in,
+or nothing. No sample is resampled or split unevenly, so the segment is exact
+for piecewise-constant RF in the sense of Section 10.7.
+
+### 10.9 Phenomenological relaxation
+
+Relaxation is optional. It is attached as
+`LiouvilleSequence(..., relaxation=Relaxation(T1, T2, M0))`; without it, or
+with every relaxation time set to `None`, propagation follows Section 10.7
+exactly, through an early return rather than through a decay factor that
+happens to equal one.
+
+**Model.** The density operator is expanded in the $4^n$ Kronecker products
+$P_k$ of the Pauli matrices $E$, $X$, $Y$, $Z$ (twice the operators of
+Section 10.3, together with the identity), which are orthogonal under the
+trace:
+
+$$
+\sigma=\sum_k c_k\,P_k,\qquad c_k=\frac{\operatorname{Tr}(P_k\,\sigma)}{2^n}.
+$$
+
+Each basis operator decays at a rate built from its own factors,
+
+$$
+R_k=\sum_{i}r_i(k),\qquad
+r_i(k)=\begin{cases}0 & \text{factor } E \text{ on spin } i,\\ 1/T_{2,i} & \text{factor } X \text{ or } Y,\\ 1/T_{1,i} & \text{factor } Z,\end{cases}
+$$
+
+so $I_x$ decays at $1/T_2$, $I_z$ at $1/T_1$, and $2I_zS_y$ at
+$1/T_{1,I}+1/T_{2,S}$. Longitudinal terms relax towards thermal equilibrium
+and all others towards zero:
+
+$$
+\sigma_{\mathrm{eq}}=\sum_i M_{0,i}\,I_z^{(i)},\qquad
+c_k(t+\tau)=c_{k,\mathrm{eq}}+\bigl(c_k(t)-c_{k,\mathrm{eq}}\bigr)\,e^{-R_k\tau},
+$$
+
+where $c_{k,\mathrm{eq}}$ are the coefficients of $\sigma_{\mathrm{eq}}$. The
+identity has rate zero, so the trace of $\sigma$ is preserved. A relaxation
+time of `None` means infinite; zero or a negative value raises `ValueError`.
+$T_1$, $T_2$ and $M_0$ may each be one value for every spin or one value per
+spin.
+
+**Equilibrium.** $M_0$ defaults to 1 for every spin, whatever its nucleus. A
+$^{1}$H and a $^{13}$C therefore relax towards the same equilibrium unless
+`M0` is given per spin; to model the thermal polarization of each nucleus,
+`M0` must be set explicitly, for example in proportion to each spin's
+$\bar\gamma$. Whether the default should change is an open decision (Section
+10.12).
+
+**Splitting with coherent evolution.** Relaxation and coherent evolution are
+combined by Strang splitting. Each pair $(H_k,\Delta t_k)$ is divided into
+$m=\lceil\Delta t_k/\delta_{\max}\rceil$ substeps of length
+$\delta=\Delta t_k/m$, and each substep is
+
+$$
+\sigma\;\leftarrow\;\mathcal R_{\delta/2}\Bigl[\,U\,\mathcal R_{\delta/2}[\sigma]\,U^{\dagger}\Bigr],\qquad U=\exp(-iH_k\,\delta),
+$$
+
+where $\mathcal R_{\tau}$ is the closed-form decay above and $\delta_{\max}$
+is `max_step` (default 0.05 ms; `None` disables the subdivision). The step is
+second-order accurate in $\delta$, and $U$ is exponentiated once per pair, not
+once per substep. Subdivision is needed because the two parts do not commute
+once spins are coupled: the coupling moves amplitude between operators of
+different rate, for example from $I_x$ at $1/T_2$ into $2I_yS_z$ at
+$1/T_2+1/T_1$, so a long delay taken in one step is visibly wrong, even with
+$T_1=T_2$.
+
+### 10.10 Implementation contract
+
+The density-matrix engine shall obey the following rules:
+
+- Matrices are double-precision complex, in Hilbert space, with spin 0 as the
+  leftmost Kronecker factor.
+- Segments only describe their evolution as pairs $(H_k,\Delta t_k)$ with
+  $H_k$ constant over $\Delta t_k$; propagators are formed and applied only
+  in `LiouvilleSequence.propagate`.
+- Offsets are angular frequencies in rad ms$^{-1}$; couplings are converted
+  from Hz to kHz once, in `_static_hamiltonian`; gyromagnetic ratios come
+  signed from `gyro_ratio()`.
+- A $k$-spin product operator carries the factor $2^{k-1}$; a name without it
+  is computed with it and warns, and a name with a different coefficient
+  raises.
+- Shaped pulses take their RF from `Pulse.calibrated_rf()`, the same
+  calibrated field the Bloch engine uses.
+- `IdealPulse` contains no offset or coupling terms.
+- `SimultaneousPulses` refuses two pulses on one channel and builds its time
+  grid from the pulses' own sample boundaries, without resampling.
+- With no relaxation attached, or with every relaxation time `None`,
+  propagation takes the unitary path of Section 10.7 unchanged.
+- With relaxation attached, every step is Strang-split and no substep is
+  longer than `max_step`.
+
+### 10.11 Validation requirements
+
+Section 10 is satisfied only if all of the following hold.
+
+1. On a single uncoupled spin, a `Delay`, an `IdealPulse` of either phase and
+   a `RawShapedPulseSegment` reproduce the closed-form (Rodrigues) rotation
+   (`tests/test_liouville.py`).
+2. A `ShapePulseSegment` reproduces the Bloch engine's `Pulse.apply` for the
+   same calibrated pulse at several offsets (`tests/test_liouville.py`), and
+   the density-matrix and Bloch descriptions agree for a hard and a shaped
+   pulse (`tests/test_bloch_density_equivalence.py`).
+3. A coupling-only delay takes $I_x$ into $2I_yS_z$ as in Section 10.4
+   (`tests/test_liouville.py`).
+4. A composed sequence of pulses and delays preserves
+   $\operatorname{Tr}(\sigma\sigma^{\dagger})$ and the Hermiticity of
+   $\sigma$ (`tests/test_liouville.py`).
+5. Shaped and ideal pulses act only on their own channel
+   (`tests/test_liouville.py`).
+6. `SimultaneousPulses` with one pulse equals a `ShapePulseSegment`; without
+   coupling each spin evolves as if pulsed alone; a hard pair with coupling
+   equals one exponential of the full Hamiltonian; the segment lasts as long
+   as its longest pulse; two pulses on one channel and an unknown `align` are
+   refused (`tests/test_simultaneous_pulses.py`).
+7. With no relaxation the result is bit-for-bit unchanged; $T_2$ decay and
+   $T_1$ recovery match the closed form, including the inversion-recovery
+   null at $t=T_1\ln 2$; $T_1$ and $T_2$ act only on their own operators; a
+   multi-spin operator decays at the sum of its factors' rates; the identity
+   component and the trace are preserved; the long-time limit is
+   $\sigma_{\mathrm{eq}}$; one uncoupled spin matches the Bloch engine; the
+   Strang step is second order; an uncoupled delay needs one step while a
+   long coupled delay needs subdivision, even with $T_1=T_2$; times may be
+   given per spin; invalid times and `max_step` raise
+   (`tests/test_liouville_relaxation.py`).
+
+Not yet covered by a test:
+
+- a value in kHz passed as an offset to `SpinSystem` (the tests that compare
+  with the Bloch engine convert to rad ms$^{-1}$ by hand, so nothing guards
+  against the unit, Section 10.2);
+- a coupling pair entered twice (Section 10.4);
+- the sense of rotation for a nucleus with negative $\bar\gamma$ (Section
+  10.5; checked by hand on 2026-12-03).
+
+### 10.12 Known limitations
+
+- Weak coupling only. The flip-flop part of the scalar coupling is absent, so
+  strongly coupled homonuclear spins are not described correctly.
+- No chemical exchange, chemical-shift anisotropy, dipolar coupling,
+  cross-relaxation or NOE.
+- Relaxation is phenomenological: rates are attached to operators and added,
+  not derived from a relaxation mechanism, and there is no cross-correlation.
+- Cost grows quickly with the number of spins. Matrices are
+  $2^n\times 2^n$, and the relaxation basis holds $4^n$ of them, that is
+  $16^n$ complex numbers, about 270 MB at $n=6$. The engine is meant for a
+  few spins.
+- Spins of one nucleus can be told apart by a pulse only through their
+  offsets (Section 10.6).
+
+**Open decisions**, to be settled after Section 10 is reviewed:
+
+1. Offsets are entered in rad ms$^{-1}$, unlike the Bloch engine and the rule
+   of Section 1.9 (Section 10.2).
+2. $M_0$ defaults to 1 for every nucleus (Section 10.9).
+3. A coupling pair entered twice is counted twice without warning
+   (Section 10.4).
+4. A calibrated pulse nutates in the same sense for both signs of
+   $\bar\gamma$ (Section 10.5; to be settled in Section 4).
+5. `SpinOperators.expectation` uses $\operatorname{Tr}(\sigma A)/\operatorname{Tr}(AA)$,
+   which is correct only for Hermitian $A$; non-Hermitian operators such as
+   $I^{\pm}$ would need $A^{\dagger}$ (Section 10.3).
+
+## References for Section 10
+
+1. O. W. Sørensen, G. W. Eich, M. H. Levitt, G. Bodenhausen and R. R. Ernst,
+   “Product operator formalism for the description of NMR pulse experiments,”
+   *Progress in Nuclear Magnetic Resonance Spectroscopy* **16**, 163–192
+   (1983).
