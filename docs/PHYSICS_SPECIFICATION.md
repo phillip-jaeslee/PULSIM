@@ -1,6 +1,7 @@
 # PULSIM Physics and Numerical Conventions
 
-**Document status:** Sections 1, 3, 6, 8, 9 and 10 describe the implemented code; the remaining roadmap items are not yet drafted. 
+**Document status:** Sections 1–6 and 8–11 describe the implemented code; Section 7 is not yet drafted.
+
 **Purpose:** Physics specification for PULSIM: the equations, units, signs and validation requirements the code implements, and the reference for the methods and validation sections of publications.
 
 This document defines the physical model independently of any particular software backend. Implementations must conform to the equations, units, signs, and validation requirements stated here. Where the code and this document disagree, the disagreement is a bug to be resolved in one or the other, never a silent override.
@@ -8,17 +9,16 @@ This document defines the physical model independently of any particular softwar
 ## Document roadmap
 
 1. **Notation, units, rotating frame, and sign conventions** — Section 1.
-2. Exact constant-field propagation without relaxation. *(Not yet drafted; the rotation contract it will formalize is stated in Sections 1.6–1.9.)*
+2. **Exact constant-field propagation without relaxation** — Section 2.
 3. **Relaxation and exact affine propagation** — Section 3.
-4. RF phase, pulse calibration, offsets, and negative-gyromagnetic-ratio nuclei. *(Not yet drafted.)*
-5. Sampled waveforms, numerical convergence, and validation. *(Not yet drafted.)*
+4. **RF phase, pulse calibration, offsets, and negative-gyromagnetic-ratio nuclei** — Section 4.
+5. **Sampled waveforms, numerical convergence, and validation** — Section 5.
 6. **Shaped and adiabatic pulses, imported formats, and model limitations** — adiabatic calibration in Section 6.
-7. Mapping of the physics to the code. *(Not yet drafted.)*
+7. **Mapping of the physics to the code** — Section 7.
 8. **Gradients, spatial ensembles, and spoiling** — Section 8.
-9. **Vendor shape files and declared intent** — Section 9 (Bruker). *(Varian/Agilent `.RF` files not yet drafted.)*
+9. **Vendor shape files and declared intent** — Section 9 (Bruker and Varian/Agilent).
 10. **Density-matrix engine: coupled spins, weak scalar coupling, simultaneous pulses on several channels, and phenomenological relaxation of product operators** — Section 10.
-11. Bloch–Siegert shift. *(Not yet drafted.)*
-
+11. **Bloch–Siegert phase of frequency-shifted pulses** — Section 11.
 ---
 
 ## 1. Notation, units, and sign conventions
@@ -275,14 +275,8 @@ Each choice below is recorded together with where the code follows it.
 5. RESOLVED (2026-12-03). The nutation frequency is positive for every
    nucleus, following Levitt's *Spin Dynamics* (reference 4): a pulse of a
    given phase turns the magnetization the same way whatever the sign of
-   $\bar\gamma$, and the sign of $\bar\gamma$ is absorbed into the
-   rotating-frame reference phase ($\pi$ for $\bar\gamma>0$, $0$ for
-   $\bar\gamma<0$). `Pulse` calibrates a positive peak nutation frequency
-   `nu1_max` and sets `b1_max = nu1_max / Gamma`, so for a nucleus with
-   negative $\bar\gamma$ the RF field in mT is negative and
-   $2\pi\bar\gamma B_1$ is positive. Ideal and raw pulses carry no
-   $\bar\gamma$. Checked by `tests/test_negative_gamma.py`; Section 4 will
-   develop this.
+   $\bar\gamma$. Section 4.5 states how the calibration achieves this and
+   where it does not apply; `tests/test_negative_gamma.py` checks it.
 
 ### 1.11 Convention statement for comparison with other software
 
@@ -329,6 +323,138 @@ two apart.
 2. R. K. Harris et al., “NMR nomenclature. Nuclear spin properties and conventions for chemical shifts,” *Pure and Applied Chemistry* **73**, 1795–1818 (2001). DOI: [10.1351/pac200173111795](https://doi.org/10.1351/pac200173111795).
 3. NIST, “2022 CODATA Recommended Values of the Fundamental Physical Constants,” [complete constants listing](https://physics.nist.gov/cuu/pdf/all.pdf).
 4. M. H. Levitt, *Spin Dynamics: Basics of Nuclear Magnetic Resonance*, 2nd ed. (Wiley, Chichester, 2008), Sections 10.6–10.8.
+
+---
+
+## 2. Exact constant-field propagation without relaxation
+
+**Status:** Draft completed 2026-12-04. Describes `bloch_rotate` and
+`bloch_rotate_batch` in `PULSIM/bloch.py`, the rotation matrices `cpu_rot` and
+`cpu_rot_batch` in `PULSIM/mat_operator.py`, and the backends of
+`PULSIM/backend.py`.
+
+### 2.1 Scope
+
+Without relaxation the Bloch equation of Section 1.7 reduces to
+$d\mathbf M/dt=\boldsymbol\Omega_{\mathrm{eff}}\times\mathbf M$, which is
+linear and homogeneous. When the field is constant over a step, its solution
+is an exact rotation. This section states that rotation and how PULSIM
+computes it, formalizing the rotation contract of Sections 1.6–1.9.
+Relaxation is added in Section 3; how finely a continuous waveform must be
+sampled into constant steps is roadmap item 5.
+
+### 2.2 The exact solution over one step
+
+For a field $\mathbf B$ constant over a step $\Delta t$,
+
+$$
+\mathbf M(t+\Delta t)=\mathsf R(\hat{\mathbf n},\beta)\,\mathbf M(t),\qquad
+\beta=2\pi\bar\gamma\,|\mathbf B|\,\Delta t,
+$$
+
+where $\hat{\mathbf n}$ is the direction of the field, turned by the pulse
+phase $\phi_p$ of Section 4.2, and $\mathsf R(\hat{\mathbf n},\beta)$ is the
+right-handed rotation by $\beta$ about $\hat{\mathbf n}$:
+
+$$
+\mathsf R(\hat{\mathbf n},\beta)\,\mathbf M=\mathbf M\cos\beta+(\hat{\mathbf n}\times\mathbf M)\sin\beta+\hat{\mathbf n}\,(\hat{\mathbf n}\cdot\mathbf M)(1-\cos\beta).
+$$
+
+This is the exponential of the cross-product operator of Section 1.7: a
+rotation by $|\boldsymbol\Omega|\,\Delta t$ about
+$\boldsymbol\Omega=2\pi\bar\gamma\mathbf B$. For negative $\bar\gamma$,
+$\beta$ is negative and $\boldsymbol\Omega$ points against $\mathbf B$; the
+two descriptions are the same rotation. A field calibrated by `Pulse` is
+already scaled so that the sense does not depend on the sign of $\bar\gamma$
+(Section 4.5).
+
+### 2.3 How the rotation is built
+
+`bloch_rotate` aligns the field with $z$, rotates about $z$, and undoes the
+alignment. With
+
+$$
+\hat{\mathbf n}=\begin{pmatrix}\sin\theta\cos\phi\\ \sin\theta\sin\phi\\ \cos\theta\end{pmatrix},\qquad
+\phi=\operatorname{atan2}(B_y,B_x)+\phi_p,\qquad
+\theta=\operatorname{atan2}\!\bigl(\sqrt{B_x^2+B_y^2},\,B_z\bigr),
+$$
+
+the rotation is
+
+$$
+\mathsf R(\hat{\mathbf n},\beta)=\mathsf R_z(\phi)\,\mathsf R_y(\theta)\,\mathsf R_z(\beta)\,\mathsf R_y(-\theta)\,\mathsf R_z(-\phi),
+$$
+
+with the active, right-handed matrices
+
+$$
+\mathsf R_z(\alpha)=\begin{pmatrix}\cos\alpha&-\sin\alpha&0\\ \sin\alpha&\cos\alpha&0\\ 0&0&1\end{pmatrix},\qquad
+\mathsf R_y(\alpha)=\begin{pmatrix}\cos\alpha&0&\sin\alpha\\ 0&1&0\\ -\sin\alpha&0&\cos\alpha\end{pmatrix}.
+$$
+
+A zero field gives $\beta=0$ and, because $\operatorname{atan2}(0,0)=0$,
+well-defined angles, so the step is the identity (Section 1.8, item 4).
+`bloch_rotate_batch` builds the same rotation for many offsets at once, one
+field per offset; the offsets differ only in $B_z=\Delta f/\bar\gamma$.
+
+### 2.4 Sequences of constant steps
+
+A shaped pulse is a sequence of samples, each held constant for $\Delta t$.
+`Pulse.apply` gives sample $k$ the field
+$\mathbf B_k=(\operatorname{Re}B_{1,k},\,\operatorname{Im}B_{1,k},\,\Delta f/\bar\gamma)$
+and applies the steps in order,
+
+$$
+\mathbf M_N=\mathsf R_N\cdots\mathsf R_2\,\mathsf R_1\,\mathbf M_0,
+$$
+
+which is exact for a field that is piecewise constant on the sample grid.
+How well that grid represents a continuous waveform is roadmap item 5. A delay
+(`bloch_delay`) is a single step with $\mathbf B=(0,0,\Delta f/\bar\gamma)$
+and is exact for any length.
+
+### 2.5 Backends
+
+`NumpyBackend` computes in 64-bit floating point and is the reference.
+`TorchBackend` is experimental: it computes in 32-bit floating point, agrees
+with the reference to about $10^{-6}$, and implements rotation only.
+`bloch_relax_rotate_batch` with both relaxation times `None` returns the
+result of `bloch_rotate_batch` bit for bit (Section 3.5).
+
+### 2.6 Implementation contract
+
+- Each constant step is one rotation by $\beta=2\pi\bar\gamma|\mathbf B|\Delta t$
+  about the direction of the field, built as in Section 2.3; there is no
+  numerical integration within a step.
+- The pulse phase enters only as the added azimuth $\phi_p$.
+- The rotation matrices are active and right-handed; the sense of rotation is
+  fixed by Section 1.7 and is not chosen per backend.
+- A zero field leaves the magnetization unchanged.
+- Without relaxation, adding the relaxation machinery changes nothing, bit
+  for bit.
+
+### 2.7 Validation requirements
+
+Section 2 is satisfied only if all of the following hold.
+
+1. `bloch_rotate` reproduces Rodrigues' formula of Section 2.2 for random
+   fields and vectors (`tests/test_bloch_rotate_correctness.py`).
+2. $90^\circ_x$, $90^\circ_y$, $180^\circ_x$ and $45^\circ$-phase pulses, free
+   precession at both offset signs, and a general effective field give the
+   rotations of Sections 1.8 and 1.11 (`tests/test_bloch_rotate_levitt_convention.py`).
+3. With zero relaxation rates, the exact affine propagator of Section 3.4
+   reduces to `bloch_rotate` (`tests/test_relaxation.py`).
+4. Axis labels and the agreement of the Bloch and density-matrix engines are
+   checked as in Section 4.8 item 1 and Section 10.11 item 2.
+5. `TorchBackend` reproduces Rodrigues' formula to its float32 tolerance
+   (`tests/test_torch_bloch_rotate_correctness.py`; skipped when torch is not
+   installed).
+
+### 2.8 Known limitations
+
+The rotation is exact for a piecewise-constant field only; a continuous
+waveform carries the error of its sampling (roadmap item 5). `TorchBackend`
+is float32 and has no relaxation.
 
 ---
 
@@ -527,6 +653,445 @@ $T_1=T_2$ or the field is purely longitudinal (Section 3.5). Users requiring
 an exact answer for a single constant-field step should call the reference
 propagator directly. Both $T_1$ and $T_2$ are scalar and isotropic; no
 orientation or site dependence is modeled.
+
+---
+## 4. RF phase, pulse calibration, offsets, and negative-gyromagnetic-ratio nuclei
+
+**Status:** Draft started 2026-12-04. Describes `PULSIM/pulse_oo.py`,
+`AreaCalibration` in `PULSIM/calibration.py`, the envelope and phase handling
+of `PULSIM/rf_shape.py`, and the pulse phase in `PULSIM/bloch.py` and
+`PULSIM/liouville.py`.
+
+### 4.1 Scope
+
+A shape is a dimensionless complex envelope (Section 1.4). This section states
+how PULSIM turns it into the RF field that the propagators of Sections 1–3 and
+10 receive: the phase that orients the pulse in the rotating frame, the
+amplitude that sets its rotation angle, the offsets at which it acts, and the
+sign conventions for nuclei with negative gyromagnetic ratio.
+
+`Pulse` is the single calibration entry point. The Bloch engine
+(`Pulse.apply`) and the density-matrix engine (`ShapePulseSegment`,
+`SimultaneousPulses`) both take their field from `Pulse.calibrated_rf()`, so a
+pulse is calibrated the same way in both. `IdealPulse` and
+`RawShapedPulseSegment` bypass calibration by design (Section 10.5).
+
+The section covers pulses calibrated from their area, the default for every
+shape that does not declare itself adiabatic. Adiabatic pulses take their
+amplitude from $Q$ and the sweep rate instead (Section 6); Sections 4.2, 4.3,
+4.5 and 4.6 apply to them unchanged. How finely a waveform must be sampled is
+roadmap item 5, and how vendor files are parsed and their intent read is
+Section 9.
+
+### 4.2 Pulse phase
+
+A pulse is oriented in the rotating frame by its phase $\phi_p$, set with
+`Pulse(..., axis=...)` (and `IdealPulse(flip, phase)`, Section 10.5). The
+phase is given either as a label or directly in radians:
+
+| `axis` | $\phi_p$ | Rotation axis of a real waveform |
+|---|---:|---|
+| `"x"` | $0$ | $+x$ |
+| `"y"` | $\pi/2$ | $+y$ |
+| `"-x"` | $\pi$ | $-x$ |
+| `"-y"` | $-\pi/2$ | $-y$ |
+| a number | that value, in rad | — |
+
+A number is how phase cycling is written: any phase is accepted, not only
+the four cardinal ones. Any other label, `"z"` included, is refused.
+
+The phase multiplies the whole calibrated waveform,
+
+$$
+B_{1,k}\;\longrightarrow\;e^{i\phi_p}\,B_{1,k},
+$$
+
+so it turns the transverse field of every sample by $\phi_p$ about $z$:
+
+$$
+\begin{pmatrix}B_x'\\ B_y'\end{pmatrix}=\begin{pmatrix}\cos\phi_p&-\sin\phi_p\\ \sin\phi_p&\cos\phi_p\end{pmatrix}\begin{pmatrix}B_x\\ B_y\end{pmatrix}.
+$$
+
+The pulse phase is separate from any phase the waveform itself carries
+(Section 4.3), and it adds to it. The two engines apply it at different
+places with the same result: the density-matrix engine multiplies
+`Pulse.calibrated_rf()` by $e^{i\phi_p}$ before building the Hamiltonian
+(Section 10.5), and the Bloch engine adds $\phi_p$ to the azimuth of the
+field inside `bloch_rotate_batch`. Both read the same table, `_AXIS_OFFSET` in
+`bloch.py` and `_AXIS_PHASE` in `liouville.py`, so one `Pulse` gives the
+same rotation in both.
+
+### 4.3 Waveform phase, displayed phase, and vendor files
+
+**The waveform's own phase.** Besides the pulse phase of Section 4.2, every
+sample of the envelope carries its own phase, $\arg B_{1,k}$ in the convention
+of Section 1.4. A real envelope has phase $0$ where it is positive and $\pi$
+where it is negative, so a negative lobe rotates about the opposite axis
+(Section 4.4). Phase-modulated shapes, the adiabatic sweeps among them, are
+complex, and the analytic ones in `rf_shape.py` are written directly in this
+convention, as an amplitude times $e^{+i\phi(t)}$.
+
+**Vendor files store the opposite sign.** A Bruker shape file lists an
+amplitude $A_k$ and a phase $\varphi_k$ in degrees for every sample.
+`FileShape` builds the envelope as
+
+$$
+B_{1,k}\propto A_k\,e^{-i\varphi_k},\qquad\text{so}\qquad \arg B_{1,k}=-\varphi_k,
+$$
+
+that is, a phase read from a file is the negative of the physical phase of
+Section 1.4. The sign was fixed by comparison with TopSpin 4.2.0 (NMR-Sim):
+NMR-Sim reports $M_y$ with the opposite sign to PULSIM, the conjugate
+convention of Section 1.11, and with that one sign accounted for the
+excitation profiles of the vendor shapes agree in $M_x$, $M_y$ and $M_z$
+(`benchmarks/compare_topspin.py`). `VarianShape` inherits the same
+construction from `FileShape`.
+
+**The displayed phase follows the files.** `RFShape.phase_profile`, which
+the notebooks plot as the RF phase, reports
+
+$$
+\varphi^{\mathrm{display}}_k=\bigl(-\arg B_{1,k}\bigr)\bmod 360^\circ,
+$$
+
+in degrees, so a vendor file is displayed with the phases written in it, and
+an analytic shape with the sign a spectrometer would show. This is a display
+convention only, kept apart from the physical one as Section 1.9 requires:
+nothing that propagates reads `phase_profile`. When a phase is read off a
+PULSIM figure and compared with Section 1.4, its sign must be reversed.
+
+### 4.4 Amplitude calibration of amplitude-modulated pulses
+
+A shape that does not declare itself adiabatic is calibrated from its area
+(`AreaCalibration`): the flip angle $\theta$ is a literal rotation angle, and
+the peak RF amplitude is whatever makes the on-resonance rotation equal to
+it. For an envelope of $N$ samples $a_k$ over a duration $T$,
+
+$$
+\theta=2\pi\,\nu_{1,\max}\,T\,s,\qquad
+s=\frac{1}{N}\sum_{k=1}^{N}\frac{\operatorname{Re}a_k}{\max_j|a_j|},
+$$
+
+where $s$ is the normalized signed integral of the envelope, the quantity a
+Bruker file stores as `SHAPE_INTEGFAC`. `Pulse` inverts this and scales the
+envelope to a field in mT:
+
+$$
+\nu_{1,\max}=\frac{\theta}{2\pi\,T\,s},\qquad
+B_{1,\max}=\frac{\nu_{1,\max}}{\bar\gamma},\qquad
+B_{1,k}=B_{1,\max}\,\frac{a_k}{\max_j|a_j|}.
+$$
+
+With $\theta$ in rad, $T$ in ms and $\nu_{1,\max}$ in kHz the product is
+dimensionless (Section 1.2). The overall scale of the envelope cancels, so a
+shape's `amplitude` parameter has no effect on a calibrated pulse.
+
+**Signed, not absolute.** A negative lobe rotates about $-x$ and undoes part of
+the rotation of the positive lobes; its area is subtracted, not added. For
+selective pulses the difference is large: for E-BURP-2, $s=0.061$, while the
+same sum taken over $|a_k|$ gives $0.289$. Calibrating from the absolute area
+would make the pulse almost five times too weak.
+
+**What the flip angle means.** On resonance a real envelope rotates about a
+fixed axis, rotations about one axis add, and the pulse turns the
+magnetization by exactly $\theta$. Off resonance, or for an envelope whose
+phase varies, $\theta$ is a calibration label rather than the rotation that
+occurs; the actual rotation is what the propagator computes.
+
+**Only the real part enters $s$.** For a real envelope, or one with 0/180°
+steps, this is exact. For a phase-modulated envelope that is not declared
+adiabatic, $s$ is the projection of the envelope onto $x$, and it can be close
+to zero, which makes $\nu_{1,\max}$ unreasonably large; such a pulse should be
+calibrated by giving its amplitude directly (Section 4.9).
+
+**Giving the amplitude directly.** `Pulse(shape, nu1_max=...)` sets
+$\nu_{1,\max}$ in kHz and skips the area calibration; the flip angle, if
+given, is then not used to scale the RF. An area-calibrated shape without
+either `flip` or `nu1_max` raises `ValueError`. Every other step — the
+division by $\bar\gamma$ and the scaling of the envelope — is the same in both
+cases.
+
+### 4.5 Nuclei with negative gyromagnetic ratio
+
+PULSIM follows the convention of Levitt's *Spin Dynamics* (reference 1): the
+nutation frequency is positive for every nucleus, so a pulse of a given
+phase turns the magnetization the same way whatever the sign of $\bar\gamma$.
+A $90^\circ$ pulse of phase $x$ takes $I_z$ to $-I_y$ for $^{1}$H and for
+$^{15}$N alike (Section 1.8). The sign of $\bar\gamma$ is absorbed into the
+reference phase of the rotating frame, $\pi$ for $\bar\gamma>0$ and $0$ for
+$\bar\gamma<0$, rather than into the sense of rotation.
+
+**How the calibration produces it.** The area calibration of Section 4.4
+gives a positive $\nu_{1,\max}$ for a positive flip angle, and the field is
+$B_{1,\max}=\nu_{1,\max}/\bar\gamma$. For a nucleus with negative
+$\bar\gamma$ the field in mT therefore comes out negative, and the rotation
+rate that the propagators see,
+
+$$
+2\pi\bar\gamma\,B_{1,k}=2\pi\,\nu_{1,\max}\,\frac{a_k}{\max_j|a_j|},
+$$
+
+does not depend on the sign of $\bar\gamma$. The adiabatic calibration of
+Section 6 ends in the same division and behaves the same way. The negative
+field is the field in the rotating frame of this convention, not a statement
+about the direction of the laboratory-frame field. `IdealPulse` and
+`RawShapedPulseSegment` carry no $\bar\gamma$ and follow the convention
+directly (Section 10.5).
+
+**Offsets are not affected.** The offset $\Delta f$ enters the angular
+frequency as $2\pi\Delta f$, independent of the sign of $\bar\gamma$
+(Section 1.5), and offsets computed from chemical shifts are signed the same
+way for every nucleus (Section 4.6).
+
+**Where the convention does not reach.** It is a property of the calibration,
+not of the propagator. A field passed in mT directly to `bloch_rotate`,
+`bloch_rotate_batch` or `Backend.rotate`, bypassing `Pulse`, turns with the
+sign of $\bar\gamma$: a positive $B_x$ takes $I_z$ to $-I_y$ for $^{1}$H but
+to $+I_y$ for $^{15}$N. A negative `nu1_max` reverses the rotation for every
+nucleus.
+
+**Comparing with a spectrometer.** Which sense a real instrument realizes
+also depends on how its receiver and transmitter mix frequencies
+(reference 2), so agreement in sign with a particular spectrometer is not
+guaranteed by this convention. Compare magnitudes first, and fix the sign
+against a known case, as Section 1.11 describes.
+
+### 4.6 Offsets from chemical shifts
+
+Offsets are usually known as chemical shifts. `ppm_to_khz(ppm, ref_ppm, mhz)`
+and `nucleus_mhz(b0_mhz, nucleus)` (`PULSIM/bloch_siegert.py`) convert a shift
+$\delta$ from a reference $\delta_{\mathrm{ref}}$, both in ppm, into an
+offset in kHz:
+
+$$
+\Delta f=(\delta-\delta_{\mathrm{ref}})\,\frac{\nu_0}{1000},\qquad
+\nu_0=\nu_{\mathrm{H}}\left|\frac{\bar\gamma}{\bar\gamma_{\mathrm{H}}}\right|,
+$$
+
+where $\nu_0$ is the frequency of the nucleus in MHz and $\nu_{\mathrm{H}}$
+the $^{1}$H frequency of the magnet. For $^{13}$C at 600 MHz,
+$\nu_0=150.9$ MHz, and 176 ppm lies $+18.11$ kHz from 56 ppm.
+
+Because $\nu_0$ is taken as a magnitude, the offset increases with the
+chemical shift for every nucleus, whatever the sign of $\bar\gamma$. This is
+the sense in which spectrometers report offsets. As Section 1.5 warns, such a
+value is not by itself a signed Larmor frequency; PULSIM takes it as the
+signed rotating-frame offset $\Delta f$ of Section 1.5 and uses that one
+convention everywhere, so relative positions are consistent: a spin at a
+higher shift precesses in the positive sense relative to the carrier, for
+$^{1}$H and $^{15}$N alike. Whether a particular instrument shows the same
+absolute sense depends on its frame conventions (Section 4.5).
+
+**Pulses played away from the carrier** follow the same convention. A
+frequency-shifted pulse (`OffsetPulse`, Section 11) carries the phase ramp
+
+$$
+B_{1,k}\;\longrightarrow\;B_{1,k}\,e^{\,i2\pi\nu_p(t_k-t_a)},
+$$
+
+with $\nu_p$ its offset in kHz and $t_a$ the point of the pulse where the ramp
+is zero (`align`). A pulse shifted by $\nu_p$ acts on the spins at
+$\Delta f=\nu_p$, for positive and negative $\bar\gamma$ alike, because the
+calibration of Section 4.5 leaves the sense of rotation independent of the
+sign of $\bar\gamma$.
+
+### 4.7 Implementation contract
+
+The calibration and phase handling shall obey the following rules:
+
+- `Pulse` is the only place where a normalized envelope becomes a field. Both
+  engines take that field from `Pulse.calibrated_rf()`; `IdealPulse` and
+  `RawShapedPulseSegment` are the only, documented exceptions.
+- The pulse phase is applied once to the whole waveform, as $e^{i\phi_p}$ in
+  the density-matrix engine and as the equivalent shift of the field's
+  azimuth in the Bloch engine. Both read the same four-label table; any other
+  label is refused.
+- A phase read from a vendor file is converted to the physical phase at
+  import, as $A_k e^{-i\varphi_k}$. `RFShape.phase_profile` is for display
+  only and is never read by a propagator.
+- Resampling a vendor file interpolates the complex field, never the phase
+  column.
+- The area calibration uses the normalized signed integral of the real part
+  of the envelope, never its absolute value, and no empirical factor.
+- An explicit `nu1_max` in kHz takes precedence over the flip angle; an
+  area-calibrated pulse given neither raises.
+- The field is $B_{1,\max}=\nu_{1,\max}/\bar\gamma$ with the signed
+  $\bar\gamma$ of the pulse's backend, and the same $\bar\gamma$ is used to
+  rotate: `Pulse.Gamma` reads `backend.Gamma` rather than storing its own.
+- Offsets enter in kHz with a sign independent of $\bar\gamma$; conversion
+  from ppm uses the magnitude of the ratio of gyromagnetic ratios.
+
+### 4.8 Validation requirements
+
+Section 4 is satisfied only if all of the following hold.
+
+1. Every axis label equals its numeric phase, a pulse about $-x$ undoes the
+   same pulse about $+x$, an unknown label is refused, and `Pulse.apply` and
+   the density-matrix engine agree for all four labels
+   (`tests/test_bloch_axis_labels.py`).
+2. The area calibration is the signed-integral formula of Section 4.4 to
+   $10^{-12}$, with no empirical factor of two, and an explicit `nu1_max`
+   takes precedence (`tests/test_calibration.py`).
+3. A normalized sinc keeps its envelope when its duration changes, its
+   $\nu_{1,\max}$ scales as $1/T$, and its bandwidth–duration product is
+   constant (`tests/test_sinc_normalization.py`).
+4. $^{1}$H, $^{13}$C and $^{15}$N turn the same way in both engines, and a
+   calibrated pulse on $^{15}$N carries a negative $B_1$
+   (`tests/test_negative_gamma.py`).
+5. A pulse built from a file obeys Section 1.8 (`tests/test_jhl_fixture_import.py`),
+   and 0/180° rows of a Varian file become negative lobes
+   (`tests/test_varian_import.py`).
+6. Resampling a file interpolates the complex field: a wrapped phase ramp
+   stays a ramp, and resampled HypSec, E-BURP-2 and RE-BURP match the shapes
+   built at the finer grid (`tests/test_fileshape_resample_phase.py`).
+7. `ppm_to_khz` and `nucleus_mhz` give the expected offsets, and a
+   frequency-shifted pulse acts at its own offset for $^{1}$H and $^{15}$N
+   (`tests/test_bloch_siegert.py`).
+
+Outside the test suite, `benchmarks/compare_topspin.py` compares excitation
+profiles with TopSpin 4.2.0 (NMR-Sim) for both engines: with the sign of
+$M_y$ reversed (Section 4.3) they agree within $5\times10^{-4}$ for six
+pulses and within $0.016$ for all. It needs the vendor files of `wave/` and
+is not run in CI.
+
+### 4.9 Known limitations
+
+- The area calibration uses only the real part of the envelope. A
+  phase-modulated waveform that is not declared adiabatic can have $s$ close
+  to zero and an unreasonably large $\nu_{1,\max}$; nothing guards against
+  it yet. Such a pulse should be given `nu1_max` directly.
+- `nu1_max` is not checked: a negative value reverses the rotation for every
+  nucleus, and zero gives no pulse.
+- The phase sign of Varian files is inherited from the Bruker convention and
+  has been checked only on files with 0/180° phases; for continuously
+  phase-modulated Varian files it is unverified.
+- The figures show the phase in the file convention (Section 4.3), the
+  opposite sign to Section 1.4.
+- Fields passed directly to the low-level rotation functions bypass the
+  convention of Section 4.5.
+- The conventions of Sections 4.5 and 4.6 make PULSIM consistent with itself
+  and with Levitt's textbook; agreement in absolute sign with a given
+  spectrometer is not guaranteed and must be checked against a known case
+  (Section 1.11).
+
+## References for Section 4
+
+1. M. H. Levitt, *Spin Dynamics: Basics of Nuclear Magnetic Resonance*, 2nd ed. (Wiley, Chichester, 2008), Sections 10.6–10.8.
+2. M. H. Levitt and O. G. Johannessen, “Signs of frequencies and phases in NMR: the role of radiofrequency mixing,” *Journal of Magnetic Resonance* **142**, 190–194 (2000); an addendum to M. H. Levitt, *Journal of Magnetic Resonance* **126**, 164–182 (1997).
+
+---
+
+## 5. Sampled waveforms, numerical convergence, and validation
+
+**Status:** Draft completed 2026-12-04. Describes how `PULSIM/rf_shape.py`
+samples waveforms and how `PULSIM/pulse_oo.py`, `PULSIM/bloch.py` and
+`PULSIM/liouville.py` play them.
+
+### 5.1 Scope
+
+Every step of both engines is exact for a field that is constant over the
+step (Sections 2 and 10.7). The only numerical approximation in a pulse
+without relaxation is therefore the representation of a continuous waveform
+by $N$ constant samples. This section states how waveforms are sampled, how
+the result converges with $N$, and how imported waveforms are resampled.
+Relaxation adds the splitting error of Sections 3.5 and 10.9.
+
+### 5.2 The sampling model
+
+A shape of duration $T$ and $N$ points is played as $N$ samples, each held
+for $\Delta t=T/N$ (`RFShape.dt`). The analytic shapes compute their samples
+on a grid that includes both ends of the pulse,
+
+$$
+t_k=\frac{k\,T}{N-1},\qquad\text{held over}\qquad \Bigl[\frac{k\,T}{N},\,\frac{(k+1)\,T}{N}\Bigr),\qquad k=0,1,\dots,N-1,
+$$
+
+so a sample is evaluated up to one step away from the interval it is played
+over. A waveform read from a file is played as the file gives it, one
+sample per step, which is also how the spectrometer plays it.
+`OffsetPulse` (Section 4.6) evaluates its phase ramp at the centre of each
+step, $t_k=(k+\tfrac12)\,T/N$.
+
+### 5.3 Convergence
+
+The error of a profile is measured as
+
+$$
+\varepsilon(N)=\max_{\Delta f}\,\max_{i\in\{x,y,z\}}\bigl|M_i^{(N)}(\Delta f)-M_i^{(\infty)}(\Delta f)\bigr|\;\approx\;C\,N^{-p},
+$$
+
+with $M^{(\infty)}$ approximated by a centre-sampled waveform of 32 768
+points. Because of the grid of Section 5.2, the analytic shapes converge at
+first order, $p\approx1$. At the default $N=1000$:
+
+| Shape | Pulse | $\varepsilon(1000)$ |
+|---|---|---:|
+| sinc | $90^\circ$, 1 ms | $1.1\times10^{-3}$ |
+| E-BURP-2 | $90^\circ$, 1 ms | $4.9\times10^{-3}$ |
+| Gaussian cascade Q5 | $90^\circ$, 1 ms | $5.6\times10^{-3}$ |
+| HypSec | inversion, 2 ms | $1.5\times10^{-2}$ |
+| WURST | inversion, 1 ms | $4.1\times10^{-2}$ |
+
+The error halves each time $N$ doubles. Sampling at the centre of each step
+would make smooth shapes converge at second order: $6.5\times10^{-5}$ for
+the Gaussian cascade and $6.1\times10^{-4}$ for HypSec at $N=1000$ (Section
+5.8). Shapes whose phase changes quickly, such as WURST, need more points for
+the same accuracy whatever the grid: the phase step between samples should
+stay well below $180^\circ$, and in practice below a few tens of degrees.
+
+### 5.4 Resampling imported waveforms
+
+`FileShape(resample_to=M)` interpolates a file onto $M$ evenly spaced points
+over the pulse and plays them with $\Delta t=T/M$. The cubic spline runs
+through the complex sample $A_k e^{-i\varphi_k}$, real and imaginary parts
+separately (Section 4.3). Interpolating the amplitude and phase columns
+instead, as PULSIM did before 1.1.0 was followed by the fix of 2026-12-04,
+sweeps the phase through every value at a $360^\circ\to0^\circ$ wrap and turns
+0/180° steps through $90^\circ$: resampling the Varian WURST file of the
+test fixtures from 1000 to 2000 points changed its inversion profile by
+$0.60$ that way and by $0.07$ with the complex interpolation. Resampling is
+used by the `sim_*` functions of `simulate.py`; the notebooks play files as
+they are.
+
+### 5.5 Implementation contract
+
+- Within a step the field is constant and the propagation is exact; all
+  approximation lies in the sampling of the waveform.
+- Every sample is held for $\Delta t=T/N$, with $N$ the number of samples
+  actually played (after any resampling).
+- A file is played sample for sample unless resampling is requested, and
+  resampling interpolates the complex field.
+
+### 5.6 Validation requirements
+
+1. A resampled file takes $\Delta t$ from the resampled point count, and
+   free precession during it is exact (`tests/test_fileshape_resample.py`;
+   needs `wave/`).
+2. Resampling interpolates the complex field
+   (`tests/test_fileshape_resample_phase.py`).
+3. A normalized sinc keeps its shape and calibration as its duration changes
+   (`tests/test_sinc_normalization.py`).
+4. The relaxation splittings converge at second order
+   (`tests/test_relaxation.py`, `tests/test_liouville_relaxation.py`).
+
+The convergence rates of Section 5.3 are measured, not yet asserted by a
+test.
+
+### 5.7 Known limitations
+
+- Analytic shapes converge at first order in $N$ because of their sampling
+  grid (Section 5.2); at the default 1000 points the profile error is
+  $10^{-3}$–$10^{-2}$.
+- Rapidly phase-modulated shapes need more points than smooth ones; there is
+  no automatic check of the phase step between samples.
+
+### 5.8 Open decision
+
+Whether the analytic shapes should be sampled at the centre of each step.
+It would make smooth shapes converge at second order, but it changes every
+analytic waveform: the reference values of `tests/test_rf_shape_golden.py`
+would have to be regenerated, and computed profiles, including published
+figures, would move at the $10^{-3}$–$10^{-2}$ level.
 
 ---
 
@@ -774,6 +1339,55 @@ is not claimed to reproduce NMRSIM internals.
 
 ---
 
+## 7. Mapping of the physics to the code
+
+**Status:** Draft completed 2026-12-04.
+
+### 7.1 Purpose
+
+This section is an index. Each of Sections 1–11 states its own
+implementation contract, and those contracts are authoritative; the table
+below only says where to look. The signatures and docstrings of every module
+are in the API reference generated from the code on the documentation site.
+
+### 7.2 Where each section lives
+
+| Section | Modules (`PULSIM/`) | Main entry points | Tests (`tests/`) |
+|---|---|---|---|
+| 1. Conventions | `bloch.py`, `backend.py`, `spin_system.py` | `bloch_rotate`, `NumpyBackend(Gamma)`, `spin_system.gyro_ratio` | `test_bloch_rotate_levitt_convention`, `test_negative_gamma` |
+| 2. Exact rotation | `bloch.py`, `mat_operator.py`, `backend.py`, `pulse_sequence.py` | `bloch_rotate`, `bloch_rotate_batch`, `cpu_rot`, `cpu_rot_batch`, `torch_bloch_rotate`, `TorchBackend`, `PulseSequence` | `test_bloch_rotate_correctness`, `test_torch_bloch_rotate_correctness`, `test_pulse_sequence` |
+| 3. Relaxation | `bloch.py`, `pulse_sequence.py` | `relaxation_matrix`, `bloch_relax`, `affine_propagate`, `bloch_relax_rotate_batch`, `bloch_delay` | `test_relaxation`, `test_pulse_sequence_delay` |
+| 4. Phase, calibration, offsets | `rf_shape.py`, `calibration.py`, `pulse_oo.py`, `bloch_siegert.py` | `RFShape.calibration`, `AreaCalibration`, `signed_integral_of`, `Pulse(..., nu1_max=)`, `RFShape.phase_profile`, `ppm_to_khz`, `nucleus_mhz` | `test_calibration`, `test_sinc_normalization`, `test_bloch_axis_labels`, `test_negative_gamma`, `test_jhl_fixture_import`; `benchmarks/compare_topspin.py` |
+| 5. Sampling | `rf_shape.py` | `AnalyticShape`, `FileShape._resample` | `test_rf_shape_golden`, `test_fileshape_resample`, `test_fileshape_resample_phase` |
+| 6. Adiabatic pulses | `rf_shape.py`, `calibration.py`, `metrics.py` | `HyperbolicSecant`, `Wurst`, `AdiabaticCalibration`, `NumericAdiabaticCalibration`, `resonance_crossing`, `realized_q`, `inversion_fidelity` | `test_adiabatic_calibration_all`, `test_adiabatic_flip_warning`, `test_adiabatic_sweep`, `test_hypsec_half_passage`, `test_numeric_adiabatic_calibration`, `test_resonance_crossing`, `test_tanhtan_definition`, `test_fileshape_adiabatic_q` |
+| 8. Gradients | `gradients.py` | `gradient_offsets`, `uniform_positions`, `ensemble_average`, `ideal_spoil` | `test_gradients` |
+| 9. Vendor files | `bruker.py`, `rf_shape.py` | `read_bruker_header`, `BrukerHeader`, `FileShape`, `VarianShape` | `test_bruker`, `test_varian_import`, `test_fileshape_adiabatic_q` |
+| 10. Density matrix | `liouville.py`, `spin_system.py`, `spin_operators.py`, `relaxation.py` | `SpinSystem`, `SpinOperators`, `LiouvilleSequence`, `Delay`, `IdealPulse`, `ShapePulseSegment`, `RawShapedPulseSegment`, `SimultaneousPulses`, `Relaxation` | `test_liouville`, `test_liouville_relaxation`, `test_spin_system`, `test_simultaneous_pulses`, `test_bloch_density_equivalence`, `test_negative_gamma` |
+| 11. Bloch–Siegert | `bloch_siegert.py` | `OffsetPulse`, `bs_phase`, `bs_theory`, `mirror_echo`, `equivalent_delay` | `test_bloch_siegert` |
+
+`liouville.Delay` serves both engines: `PulseSequence` accepts it as a free
+delay in the Bloch engine (Section 3), and `LiouvilleSequence` propagates it
+under the static Hamiltonian (Section 10).
+
+### 7.3 Code outside the specification
+
+These parts of the package are tested but not specified here, either because
+they add no physics of their own or because they have not been written up:
+
+| Module | What it does | Tests |
+|---|---|---|
+| `simulate.py` | `sim_*` convenience functions: build, calibrate and run a pulse with Sections 2, 4 and 5 | — |
+| `file_import.py` | CSV and equation import; `CompositeCSVShape` | — |
+| `pulse_diagnostics.py` | first-order J evolution during a pulse (`effective_coupling_generator`) and delay optimization (`optimize_delay`) | `test_pulse_diagnostics` |
+| `rf_shape.py`, `time_reversed=True` | any shape played backwards | `test_time_reversed` |
+| `parallel.py` | `parallel_map` over parameter sets | `test_parallel` |
+| `visualization.py`, `sequence_figure.py` | plots, animations and sequence diagrams | `test_visualization_frames`, `test_sequence_figure` |
+
+`pulse_diagnostics.py` and `time_reversed` change the physics a user
+computes and are candidates for their own sections.
+
+---
+
 ## 8. Gradients, spatial ensembles, and spoiling
 
 **Status:** Draft completed 2026-09-14, implemented in `PULSIM/gradients.py`.
@@ -939,7 +1553,9 @@ distribution, but irreversible loss from molecular motion cannot.
 
 ## 9. Vendor shape files and declared intent
 
-**Status:** Draft completed 2026-09-15, implemented in `PULSIM/bruker.py`.
+**Status:** Bruker part (9.1–9.11) drafted 2026-09-15, implemented in
+`PULSIM/bruker.py`. Varian/Agilent part (9.12–9.17) drafted 2026-12-04,
+implemented in `VarianShape` (`PULSIM/rf_shape.py`).
 
 ### 9.1 Why the header matters
 
@@ -1163,6 +1779,121 @@ $Q$ is not in the string either, so it must be supplied in any case. Parsing
 it would still be useful to *record* a file's design — sweep width, length,
 smoothing — for display and for checking a waveform against its stated
 parameters.
+
+### 9.12 Varian/Agilent `.RF` files
+
+A VnmrJ shape file is a plain table. Lines starting with `#` are comments;
+every other line is a row
+
+```
+phase(deg)  amplitude  duration_count  [gate]
+```
+
+The column order is the reverse of Bruker's `amplitude, phase`. The file
+stores no pulse length; the length $T$ is supplied by the caller
+(`duration`). A comment such as "Pulse width should be 88.8 microseconds" is
+not read.
+
+Unlike a Bruker file, a `.RF` file has no structured header. Files written by
+Pbox carry descriptive comments (`TYPE`, `MODULATION adiabatic`,
+`INVERTWIDTH`, `INTEGRAL`), but they are comments, not fields, and PULSIM
+skips them with all other `#` lines. A `VarianShape` therefore declares no
+intent: `intent` stays `None` unless the caller passes one (Section 9.14).
+
+### 9.13 How rows become samples
+
+`VarianShape._read` follows VnmrJ's waveform generator (OpenVnmrJ
+`src/psg/wg.c`, ref. 1):
+
+1. **Full scale.** The largest amplitude in the file, over every row, is full
+   scale. Each amplitude $a_j$ becomes $100\,a_j/a_{\max}$ %, the scale of
+   Bruker files, so both formats enter `FileShape` the same way. The maximum
+   is usually 1023 (10-bit) but not always: `expPuls.RF` uses 4095.
+2. **Duration counts.** A row with count $n_j$ becomes $n_j$ equal samples. A
+   row with count 0 is not a sample; it only takes part in the full-scale
+   maximum. `pbx.RF` uses such a row to run the whole pulse below full power:
+   its largest played sample is 85.5 %.
+3. **Gate.** A row with gate 0 has the transmitter off: its amplitude becomes
+   zero, but it keeps its samples and its time. The full-scale maximum
+   includes gated rows at their stored amplitude.
+4. **A single row** (`square.RF`) means a constant pulse; it is repeated to
+   two samples, the minimum `RFShape` accepts.
+
+The result has $N=\sum_j n_j$ samples. From here the path is the Bruker one.
+Each sample becomes $A_k e^{-i\varphi_k}$ (Section 4.3) and is held for
+$\Delta t=T/N$ (Section 5.2). If `resample_to` is given, the complex samples
+are resampled (Section 5.4). A row stored with phase $180^\circ$ is a
+negative lobe of a real waveform; `eburp1.RF` stores E-BURP-1 [2] this way.
+
+### 9.14 Calibration: intent must come from the caller
+
+Since a `.RF` file declares no intent, its calibration mode is `"area"` by
+default (Section 4.4). That is right for amplitude-modulated pulses
+(`eburp1.RF`, `square.RF`, `rna_S888g.RF`). It is wrong for an adiabatic file
+such as `wurstIR.RF`, and nothing warns: the area rule gives a number, but
+the number means nothing, because an adiabatic pulse is set by its sweep
+rate and $Q$, not by its area (Section 6.1). For the WURST file at 1 ms it
+gives $\nu_{1,\max}=6.75$ kHz.
+
+An adiabatic `.RF` file must be loaded with `intent="adiabatic"` and either
+`q_mid` (Section 6.4) or `nu1_max` on the pulse. Marked adiabatic without
+either, it raises, as a Bruker adiabatic file does (Section 9.8). With
+`q_mid=5.0` the WURST file at 1 ms gives $\nu_{1,\max}=8.51$ kHz on
+$^{1}$H, and $M_z\le-0.996$ from $-40$ to $+40$ kHz. This agrees with the
+file's comment `INVERTWIDTH 82.10`, read as bandwidth times length.
+
+### 9.15 Implementation contract
+
+| Requirement | Function |
+|---|---|
+| Read rows, skip `#` comments, swap to `amplitude, phase` | `rf_shape.VarianShape._read` |
+| Full scale from the largest amplitude of every row | `rf_shape.VarianShape._read` |
+| Expand duration counts; drop count-0 rows; zero gated rows | `rf_shape.VarianShape._read` |
+| Phasor, resampling, intent precedence, calibration | inherited from `rf_shape.FileShape` |
+
+### 9.16 Validation requirements
+
+Implemented in `tests/test_varian_import.py`. The six fixtures in
+`tests/fixtures/varian/` are copied unchanged from OpenVnmrJ (Apache-2.0,
+licence file alongside), so the tests run from a clean clone. Expected values
+are computed from the rows by a parser independent of `VarianShape`.
+
+1. Every fixture builds, declares no intent and gives finite samples.
+2. `eburp1.RF`: the columns are swapped into `amplitude, phase` and scaled by
+   1023; rows with phase $180^\circ$ are negative lobes of a real waveform;
+   the waveform matches the analytic `eburp1` within 3 % of its maximum
+   (measured: 1.7 %; the file keeps three decimals).
+3. `wurstIR.RF`: counts of 2 expand, so the sample count is $\sum_j n_j$.
+4. `rna_S888g.RF`: the four gated rows at full stored amplitude are kept as
+   zero-amplitude samples; the other rows are unchanged.
+5. `pbx.RF`: the count-0 row sets full scale but is not a sample, so the
+   largest played sample stays below 100 %.
+6. `expPuls.RF`: full scale is the file's own maximum, 4095, not 1023.
+7. `square.RF`: one row becomes a two-sample constant.
+8. `wurstIR.RF` is area-calibrated by default; marked adiabatic it raises
+   without `q_mid` and calibrates with it.
+
+### 9.17 Known limitations
+
+- The phase sign follows the Bruker convention of Section 4.3. It is
+  confirmed only for files with 0/180° phases, where the sign does not
+  matter; for continuously phase-modulated files (`wurstIR.RF`, `pbx.RF`)
+  it is unverified against VnmrJ (Section 4.9). A reversed sign reverses
+  the sweep direction of an adiabatic pulse.
+- Duration counts are rounded to integers.
+- The Pbox comments (`MODULATION`, `INVERTWIDTH`, `INTEGRAL`) are not parsed.
+  Reading `MODULATION adiabatic` as an intent would remove the silent area
+  calibration of Section 9.14; it is not done because those lines are
+  comments, and their format is not specified.
+- The rules of Section 9.13 are taken from `wg.c` and checked on six files,
+  not on a full VnmrJ shape library.
+
+## References for Section 9
+
+1. OpenVnmrJ, `src/psg/wg.c` (waveform generator), Apache License 2.0,
+   <https://github.com/OpenVnmrJ/OpenVnmrJ>.
+2. H. Geen and R. Freeman, “Band-selective radiofrequency pulses,”
+   *Journal of Magnetic Resonance* **93**, 93–141 (1991).
 
 ## 10. Density-matrix engine
 
@@ -1662,3 +2393,241 @@ Not yet covered by a test:
    “Product operator formalism for the description of NMR pulse experiments,”
    *Progress in Nuclear Magnetic Resonance Spectroscopy* **16**, 163–192
    (1983).
+
+---
+
+## 11. Bloch–Siegert phase of frequency-shifted pulses
+
+**Status:** Draft completed 2026-12-04. Describes `PULSIM/bloch_siegert.py`,
+used by module 2 of `PULSIM_extension.ipynb` and by
+`tutorials/tutorial_bloch_siegert.py`.
+
+### 11.1 Scope
+
+A selective pulse played away from the carrier also acts on the spins it does
+not excite. While the pulse is on, those spins precess about an effective field
+slightly larger than their offset, and they leave the pulse with an extra
+phase $\phi_{\mathrm{BS}}$. This is the transient, generalized Bloch–Siegert
+effect described by Emsley and Bodenhausen [2].
+
+It is not the original Bloch–Siegert shift [1], which comes from the
+counter-rotating component of a linearly polarized RF field. PULSIM represents
+the RF as a single field rotating at the carrier frequency (the complex $B_1$
+of Section 1.4), so that shift is outside the model.
+
+This section covers the definition of $\phi_{\mathrm{BS}}$ (11.2),
+frequency-shifted pulses (11.3), two closed-form estimates (11.4), offsets the
+pulse excites (11.5) and compensation (11.6). Everything runs in the Bloch
+engine without relaxation. Offsets are in kHz, times in ms and phases in
+degrees.
+
+### 11.2 Definition: measured against a delay
+
+PULSIM does not compute $\phi_{\mathrm{BS}}$ from a formula; it measures it.
+At each offset $\Delta f$ the sequence is run from $\mathbf M=\hat x$, and
+separately a delay of the same total length $T_{\mathrm{tot}}$ is run from the
+same state. $\phi_{\mathrm{BS}}$ is the transverse phase of the first relative
+to the second:
+
+$$
+\phi_{\mathrm{BS}}(\Delta f)=
+\arg\frac{\left(M_x+iM_y\right)_{\text{sequence}}}
+{\left(M_x+iM_y\right)_{\text{delay }T_{\mathrm{tot}}}} .
+$$
+
+Free precession at $\Delta f$ is the same in both runs and cancels, so only the
+rotation caused by the RF field remains. `bs_phase(elements, df_khz)` accepts
+any list of pulses and delays; the result is a Bloch–Siegert phase only at
+offsets that none of the pulses excites (Section 11.5).
+
+The argument lies in $(-180^\circ,180^\circ]$. Close to the pulse
+$|\phi_{\mathrm{BS}}|$ exceeds $180^\circ$, so the phase is unwrapped along the
+offset axis, separately on each side of the first pulse's frequency, starting
+far from the pulse, where the phase is small, and moving toward it
+(`unwrap_from_far`).
+
+### 11.3 Frequency-shifted pulses
+
+`OffsetPulse(shape, flip, axis, backend, offset_khz, align)` is a `Pulse`
+whose waveform carries the phase ramp of Section 4.6,
+
+$$
+B_{1,k}\;\longrightarrow\;B_{1,k}\,e^{\,i2\pi\nu_p(t_k-aT)},
+\qquad t_k=\left(k+\tfrac12\right)\Delta t,
+$$
+
+with $\nu_p$ = `offset_khz`, $T$ the pulse length and $a$ = `align` the point
+where the ramp is zero: 0 the start, 0.5 the centre (default), 1 the end. This
+is the meaning of Bruker's `SPOAL`. The ramp is evaluated at the midpoint of
+each step, the time the step stands for. The amplitude is calibrated as for
+the same pulse on resonance (Section 4.4); only the phase changes. The pulse
+acts on the spins at $\Delta f=\nu_p$ for both signs of $\bar\gamma$
+(Section 4.5).
+
+### 11.4 Closed-form estimates
+
+In the frame rotating with the pulse, a spin at $\Delta f$ sits at
+$D=\Delta f-\nu_p$. While the pulse is on it precesses about an effective
+field of magnitude $\sqrt{D^2+\nu_1(t)^2}$ instead of $|D|$. If the
+magnetization follows the effective field adiabatically, the extra phase is
+
+$$
+\phi_{\mathrm{BS}}^{\mathrm{int}}=\operatorname{sgn}(D)\,360^\circ
+\int_0^{T}\left(\sqrt{D^2+\nu_1(t)^2}-|D|\right)dt ,
+$$
+
+and for $|D|\gg\nu_1$, expanding the square root,
+
+$$
+\phi_{\mathrm{BS}}^{\mathrm{approx}}=\operatorname{sgn}(D)\,360^\circ\,
+\frac{1}{2|D|}\int_0^{T}\nu_1(t)^2\,dt ,
+$$
+
+with $\nu_1(t)=|\bar\gamma|\,|B_1(t)|$ and $D$ in kHz and $t$ in ms.
+`bs_theory(elements, df_khz, nucleus)` evaluates both as sums over the steps
+of the calibrated waveform, adding the contribution of every pulse in
+`elements` with its own $D$.
+
+**Sign.** The shift always pushes the spin away from the pulse frequency: a
+spin below the pulse ($D<0$) gains a negative phase, a spin above it a
+positive one. On PULSIM's offset axis free precession at $\Delta f>0$ gives a
+positive phase for every nucleus (Section 4.6), and a shifted pulse acts at
+$+\nu_p$ for both signs of $\bar\gamma$ (Section 11.3). The sign is therefore
+$\operatorname{sgn}(D)$ alone and does not depend on the sign of $\bar\gamma$.
+
+**Accuracy.** Because $\sqrt{D^2+x}-|D|\le x/(2|D|)$, the approximation is
+always larger in magnitude than the integral. Neither is exact, and the
+measured phase of Section 11.2 is the reference. For a Q3 Gaussian-cascade
+$180^\circ$ pulse (0.35 ms, 500 points, $\nu_{1,\max}=9.44$ kHz) on C′ at
+176 ppm, $^{13}$C at 600 MHz:
+
+| Spin | $D$ (kHz) | measured | integral | approx |
+|---|---:|---:|---:|---:|
+| 0 ppm | −26.56 | −65.8° | −64.2° | −65.3° |
+| 56 ppm (C$\alpha$) | −18.11 | −97.4° | −92.3° | −95.8° |
+| 100 ppm | −11.47 | −158.0° | −138.8° | −151.3° |
+
+Both estimates approach the measurement as $|D|$ grows; closer to the pulse
+the integral falls behind faster than the approximation.
+
+### 11.5 Excited offsets
+
+A spin the pulse excites does not acquire a Bloch–Siegert phase; its phase
+after the pulse is that of the excitation. `bs_phase` therefore also runs the
+sequence from $\mathbf M=\hat z$ and flags as `excited` every offset where
+$M_z<1-\varepsilon$, with $\varepsilon$ = `excited_tol` = 0.01. At those
+offsets $\phi_{\mathrm{BS}}$ is returned as NaN. `bs_theory` does not mask;
+the caller applies the same flags. For the Q3 pulse of Section 11.4, on a
+0–200 ppm grid, every offset from 117.5 ppm upward is excited.
+
+### 11.6 Compensation
+
+The two compensation functions return phase errors, so that a method can be
+checked rather than assumed.
+
+**Method 1: the mirror echo** (`mirror_echo(pulse, df_khz, echo_half,
+refocus)`). The identical pulse is placed at the mirror position of an echo,
+pulse – $d$ – $180^\circ$ – $d$ – pulse. The refocusing pulse inverts the
+phase gained before it, and the second pulse adds the same
+$\phi_{\mathrm{BS}}$, so the two cancel. The reference is the same echo with
+delays of the pulse length in place of the pulses. The function returns the
+error with the first pulse alone (`one`) and with both (`two`). For the Q3
+pulse over the C$\alpha$ band (40–70 ppm), $d=0.5$ ms and a 1 µs hard
+$180^\circ$ pulse: `one` lies between 85.5° and 110.5°, `two` stays below
+0.20°.
+
+**Methods 2 and 3: equivalent delay and phase**
+(`equivalent_delay(pulse, df_band_khz)`). Over a band far from the pulse,
+$\phi_{\mathrm{BS}}$ is close to a straight line in offset,
+
+$$
+\phi_{\mathrm{BS}}(\Delta f)\approx\phi_c+360^\circ\,t_{\mathrm{eq}}
+\left(\Delta f-\Delta f_c\right),
+$$
+
+with $\Delta f_c$ the centre of the band. A phase linear in offset is what a
+delay does, so the pulse acts on the band like a delay $t_{\mathrm{eq}}$.
+Changing the delay after the pulse from $T$ to $T-t_{\mathrm{eq}}$ removes the
+slope (method 2). The constant left at the band centre,
+$c\approx\phi_c-360^\circ\,t_{\mathrm{eq}}\,\Delta f_c$, is removed by the
+phase of the next pulse or of the receiver (method 3). $T$ is chosen as
+$\max(0.12,\,2|t_{\mathrm{eq}}|+0.05)$ ms, so the corrected delay stays
+positive.
+
+For the Q3 pulse over the C$\alpha$ band: $t_{\mathrm{eq}}=-15.2$ µs (the
+delay after the pulse is lengthened by 15.2 µs) and $c=-97.4^\circ$. The error
+over the band is up to 110.5° uncorrected, spreads over 1.6° after the delay
+correction, and stays below 1.6° after both.
+
+### 11.7 Implementation contract
+
+- $\phi_{\mathrm{BS}}$ is measured from a simulation against a delay of the
+  same length (Section 11.2). The expressions of Section 11.4 are estimates
+  and are never used to compute it.
+- `OffsetPulse` applies the ramp $e^{\,i2\pi\nu_p(t_k-aT)}$ at step midpoints,
+  leaves the amplitude unchanged and acts at $+\nu_p$ for both signs of
+  $\bar\gamma$.
+- The measured phase and both estimates carry the sign of $D$, independent of
+  the sign of $\bar\gamma$.
+- Offsets where $M_z$ from $\hat z$ drops below $1-$`excited_tol` are flagged
+  and returned as NaN.
+- The phase is unwrapped on each side of the first pulse's frequency, from far
+  to near.
+- Offsets in kHz, times in ms, phases in degrees; chemical shifts are
+  converted with `ppm_to_khz` and `nucleus_mhz` (Section 4.6).
+
+### 11.8 Validation requirements
+
+`tests/test_bloch_siegert.py`, with the Q3 pulse of Section 11.4 unless stated:
+
+- `test_units`: $\nu_0(^{13}\mathrm{C})=150.9$ MHz at 600 MHz; 176 ppm lies
+  18.11 kHz from 56 ppm.
+- `test_offset_pulse_acts_at_its_own_frequency`: a $90^\circ$ pulse at
+  +5 kHz excites +5 kHz and leaves −5 kHz untouched, for $^{1}$H and $^{15}$N.
+- `test_phase_of_preset_1`: $\phi_{\mathrm{BS}}=-97.4^\circ\pm1^\circ$ at
+  56 ppm; the integral within 8° and the approximation within 3° of it; at
+  0 ppm the approximation within 3 %.
+- `test_excited_offsets_are_masked`: 176 ppm is flagged and NaN, 56 ppm is
+  not.
+- `test_carrier_does_not_change_the_phase`: with the carrier on C$\alpha$ or
+  on C′, $\phi_{\mathrm{BS}}$ over the C$\alpha$ band agrees within 0.5°.
+- `test_mirror_case_has_the_opposite_sign`: a pulse 120 ppm below the spins
+  gives the opposite phase to one 120 ppm above, equal in size within 5 %.
+- `test_method_1_cancels_the_phase`: `one` above 80°, `two` below 0.5°.
+- `test_methods_2_and_3_preset_1`: $t_{\mathrm{eq}}=-15.2\pm0.5$ µs,
+  $c=-97.4^\circ\pm1^\circ$, the corrected error below 2°, the uncorrected
+  above 80°.
+- `test_theory_sign_does_not_depend_on_gamma`: for $^{1}$H and $^{15}$N, both
+  estimates have the sign of the measured phase below and above the pulse.
+
+The sampling error is small: $\phi_{\mathrm{BS}}$ at 56 ppm changes by less
+than 0.06° between 250 and 2000 points.
+
+### 11.9 Known limitations
+
+- The module uses only the Bloch engine, so the phase is that of uncoupled
+  spins without relaxation.
+- The original Bloch–Siegert shift from the counter-rotating field is not
+  modelled (Section 11.1).
+- The estimates of Section 11.4 assume adiabatic following; their error grows
+  as the spin approaches the pulse.
+- The excitation threshold `excited_tol` = 0.01 is a choice. A spin just
+  outside it is reported with a phase that may include a small part of the
+  excitation.
+- `equivalent_delay` assumes the phase is linear over the band. The
+  residual (1.6° above) is the curvature of $\phi_{\mathrm{BS}}$, and it grows
+  for bands closer to the pulse.
+- `mirror_echo` has been checked only with a short hard refocusing pulse that
+  is ideal over the band.
+- With several pulses at different frequencies, `bs_phase` unwraps from the
+  first pulse's frequency only.
+
+## References for Section 11
+
+1. F. Bloch and A. Siegert, “Magnetic resonance for nonrotating fields,”
+   *Physical Review* **57**, 522–527 (1940). DOI:
+   [10.1103/PhysRev.57.522](https://doi.org/10.1103/PhysRev.57.522).
+2. L. Emsley and G. Bodenhausen, “Phase shifts induced by transient
+   Bloch–Siegert effects in NMR,” *Chemical Physics Letters* **168**, 297–303
+   (1990). DOI:
+   [10.1016/0009-2614(90)85614-I](https://doi.org/10.1016/0009-2614(90)85614-I).
