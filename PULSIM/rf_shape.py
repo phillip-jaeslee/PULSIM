@@ -1483,14 +1483,25 @@ class FileShape(RFShape):
         """Resample an imported waveform onto target_N evenly-spaced points
         over the pulse duration, via cubic spline -- for callers whose time
         grid must match the simulation's own step size rather than whatever
-        the source file happened to be sampled at."""
+        the source file happened to be sampled at.
+
+        The spline runs through the complex sample A*exp(-i*phase) (the
+        construction of _build), real and imaginary parts separately, not
+        through the amplitude and phase columns. A phase column is wrapped to
+        [0, 360), and a spline through a 359 -> 1 degree wrap sweeps through
+        every phase in between; a 0/180 step is a sign change of the field,
+        which the complex form follows through zero instead of turning it
+        through 90 degrees.
+        """
         N = len(xy)
         dt = duration / N
         t = np.linspace(-N / 2 * dt, N / 2 * dt, N)
         t_resampled = np.linspace(-duration / 2, duration / 2, target_N)
+        z = xy[:, 0] * np.exp(-1j * np.deg2rad(xy[:, 1]))
+        z_resampled = (CubicSpline(t, z.real)(t_resampled) + 1j * CubicSpline(t, z.imag)(t_resampled))
         xy_resampled = np.zeros((target_N, 2), dtype=np.float64)
-        xy_resampled[:, 0] = CubicSpline(t, xy[:, 0])(t_resampled)
-        xy_resampled[:, 1] = CubicSpline(t, xy[:, 1])(t_resampled)
+        xy_resampled[:, 0] = np.abs(z_resampled)
+        xy_resampled[:, 1] = (-np.degrees(np.angle(z_resampled))) % 360.0
         return xy_resampled
 
     def _build(self):
