@@ -106,18 +106,20 @@ def bs_phase(elements, df_khz, excited_tol=0.01):
 def bs_theory(elements, df_khz, nucleus):
     """The two expressions for phi_BS (deg), summed over the pulses of `elements`:
 
-    integral = sign * 360 * sum over t of (sqrt(D^2 + nu1(t)^2) - |D|) dt
-    approx   = sign * 360 * sum over t of nu1(t)^2 dt / (2 |D|)
+    integral = sign(D) * 360 * sum over t of (sqrt(D^2 + nu1(t)^2) - |D|) dt
+    approx   = sign(D) * 360 * sum over t of nu1(t)^2 dt / (2 |D|)
 
-    with D the offset from each pulse and nu1 in kHz. Valid where no pulse
-    excites; the caller masks the excited offsets."""
+    with D the offset of the spin from each pulse and nu1 in kHz. The sign is
+    that of D for every nucleus: the shift pushes the spin away from the pulse
+    frequency, and the offset axis is the same for positive and negative gamma.
+    Valid where no pulse excites; the caller masks the excited offsets."""
     df = np.asarray(df_khz, dtype=float)
     g = gyro_ratio(nucleus)
     integral, approx = np.zeros(len(df)), np.zeros(len(df))
     for P in _pulses(elements):
         nu1 = abs(g) * np.abs(P.calibrated_rf())        # kHz
         D = df - getattr(P, "offset_khz", 0.0)
-        sgn = np.sign(D) * np.sign(g)
+        sgn = np.sign(D)
         Da = np.abs(D)[:, None]
         integral += sgn * 360 * np.sum((np.sqrt(Da ** 2 + nu1 ** 2) - Da) * P.shape.dt, axis=1)
         with np.errstate(divide="ignore", invalid="ignore"):

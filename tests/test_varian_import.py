@@ -127,3 +127,17 @@ def test_single_row_file_becomes_a_two_point_constant():
     shape = _load("square.RF")
     assert shape.points == 2
     np.testing.assert_allclose(shape.xy, [[100.0, 0.0], [100.0, 0.0]])
+
+
+# ------------------------------------------------------- calibration intent
+def test_adiabatic_file_needs_q_or_nu1_max():
+    """A .RF file declares no intent: wurstIR is area-calibrated unless the
+    caller marks it adiabatic, and then it needs q_mid (or nu1_max)."""
+    assert _load("wurstIR.RF").calibration_mode == "area"
+    path = str(FIXTURES / "wurstIR.RF")
+    shape = RFShape.create("varian", path=path, duration=1.0, intent="adiabatic")
+    assert shape.calibration_mode == "adiabatic"
+    with pytest.raises(NotImplementedError, match="q_mid"):
+        shape.calibration
+    shape = RFShape.create("varian", path=path, duration=1.0, intent="adiabatic", q_mid=5.0)
+    shape.calibration                              # no longer raises

@@ -97,3 +97,16 @@ def test_methods_2_and_3_preset_1():
     assert abs(eq["const"] + 97.4) < 1.0
     assert np.abs(eq["e_fix"]).max() < 2.0
     assert np.abs(eq["e_unc"]).max() > 80.0
+
+def test_theory_sign_does_not_depend_on_gamma():
+    """Both expressions carry the sign of D = df - offset for every nucleus,
+    as the calculated phase does: below the pulse negative, above positive."""
+    for nucleus in ("H", "15N"):
+        shape = RFShape.create("gausscasq3", duration=1.0, points=500)
+        P = OffsetPulse(shape, np.pi, backend=NumpyBackend(Gamma=gyro_ratio(nucleus)),
+                        offset_khz=3.0)
+        df = np.array([-3.0, 9.0])
+        phi, th = bs_phase([P], df)["phi"], bs_theory([P], df, nucleus)
+        assert phi[0] < 0 < phi[1], nucleus
+        assert np.all(np.sign(th["integral"]) == np.sign(phi)), nucleus
+        assert np.all(np.sign(th["approx"]) == np.sign(phi)), nucleus

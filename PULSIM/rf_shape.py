@@ -1536,13 +1536,14 @@ class FileShape(RFShape):
             return super().calibration      # Q from the measured resonance crossing
 
         raise NotImplementedError(
-            f"{self.path} declares SHAPE_EXMODE={self.header.exmode!r}, so it "
+            f"{self.path} is calibrated as adiabatic (intent='adiabatic'; "
+            f"SHAPE_EXMODE in the file: {self.header.exmode!r}), so it "
             f"cannot be calibrated from a flip angle: an adiabatic pulse's "
             f"behaviour is set by its sweep rate and adiabaticity factor Q, not "
             f"by its pulse area. The file does not store Q.\n"
             f"  - Give the design Q:            FileShape(..., q_mid=5.0)\n"
             f"  - Give the amplitude directly:  Pulse(shape, nu1_max=<kHz>)\n"
-            f"  - Or override the file's claim: FileShape(..., intent=None)"            
+            f"  - Or calibrate by area instead: FileShape(..., intent=None)"
         )
 
     def __repr__(self):
